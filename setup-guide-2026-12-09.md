@@ -1,0 +1,38 @@
+# LocalShare – setup and test guide (2026-12-09)
+
+Offline file sharing from Android to iPhone, iPad and Mac. Nothing is installed on the Apple device; it uses Safari.
+
+## Build (one time)
+1. Install Android Studio (it includes the Android SDK and Gradle). This is the only step that needs internet.
+2. Open this folder in Android Studio and let it sync. It reads `gradle/wrapper/gradle-wrapper.properties`.
+   To build from the command line too, run *Tools › Gradle › Generate wrapper* (or `gradle wrapper`) once.
+3. Connect your Android phone (Android 10 or newer) with USB debugging on, then press **Run**.
+
+## Use (no internet needed)
+**Phone hotspot mode** works anywhere: no router, no mobile data.
+1. Open LocalShare and tap **Phone hotspot**. Allow the "Nearby devices" (or Location) permission.
+2. iPhone: open the Camera, scan QR **1** and tap **Join**. iOS may say "No Internet Connection"; that's expected.
+3. Tap **2. Open page** on Android. Scan QR **2** with the iPhone Camera and Safari opens.
+4. iPhone → Android: tap **Choose photos or files**.
+   Android → iPhone: add files in the app (or use *Share → LocalShare* from the Gallery), then tap **Save** in Safari.
+
+**Same Wi-Fi mode:** both devices are on the same router; only QR 2 is used. Traffic stays on the local network.
+It doesn't work on networks with "client isolation" (many hotel and office networks).
+
+## Where files go
+- On Android: `Pictures/LocalShare`, `Movies/LocalShare`, `Download/LocalShare`
+- On iPhone: **Files › Downloads**. For the Photos app: tap **View**, press and hold the image, then **Save to Photos**.
+
+## Troubleshooting
+| Problem | Fix |
+|---|---|
+| "Turn off your normal mobile hotspot" | Turn off the regular tethering hotspot, and try turning Wi-Fi off. |
+| "Location is turned off" (Android 10–12) | Turn on Location. The local-only hotspot API requires it. |
+| Safari can't load the page | Check the iPhone is still on the LocalShare Wi-Fi. Keep the Android app open (the screen stays on). |
+| "This link has expired" | Every start makes a new secret key. Scan the QR code again. |
+
+## Known limits (v0.1)
+- The transfer stops if the Android app is closed. A foreground service could fix this.
+- Plain HTTP (no HTTPS) on a private, password-protected network, plus a random per-session key.
+  Safari's "Share sheet" (Web Share API) needs HTTPS, so saving to Photos is a long-press.
+- This is not real AirDrop. A normal Android app can't use AirDrop's Wi-Fi link (AWDL).

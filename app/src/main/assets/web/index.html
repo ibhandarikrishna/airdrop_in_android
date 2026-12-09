@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>LocalShare</title>
+<style>
+  :root {
+    --bg: #f2f2f7; --card: #ffffff; --text: #1c1c1e; --muted: #6e6e73;
+    --accent: #1e6fd9; --line: #e5e5ea; --ok: #1f9d55; --bad: #d93025;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #000; --card: #1c1c1e; --text: #f2f2f7; --muted: #98989d; --line: #2c2c2e; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  }
+  header { padding: 20px 16px 8px; }
+  h1 { margin: 0; font-size: 28px; }
+  h2 { margin: 0 0 12px; font-size: 18px; }
+  main { padding: 0 12px 24px; max-width: 640px; margin: 0 auto; }
+  .card { background: var(--card); border-radius: 14px; padding: 16px; margin: 12px 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .btn {
+    display: inline-block; text-align: center; text-decoration: none; cursor: pointer;
+    border-radius: 10px; padding: 12px 16px; font-weight: 600;
+    background: var(--line); color: var(--text); border: 0; font-size: 16px;
+  }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.big { display: block; width: 100%; padding: 16px; font-size: 17px; }
+  .btn.small { padding: 8px 12px; font-size: 14px; }
+  .list { list-style: none; margin: 12px 0 0; padding: 0; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .thumb { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex: none; background: var(--line); }
+  .icon { display: flex; align-items: center; justify-content: center; font-size: 24px; }
+  .info { flex: 1; min-width: 0; }
+  .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .actions { display: flex; gap: 6px; flex: none; }
+  progress { width: 100%; height: 6px; margin-top: 6px; accent-color: var(--accent); }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  .hint { font-size: 13px; color: var(--muted); margin: 12px 0 0; }
+  .alert { border: 2px solid var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>LocalShare</h1>
+  <div id="device" class="muted">Connecting…</div>
+</header>
+<main>
+  <section class="card alert" id="bad" hidden>
+    <b>This link has expired.</b><br>
+    <span class="muted">Scan the QR code on the Android phone again.</span>
+  </section>
+
+  <section class="card">
+    <h2>Send to Android</h2>
+    <label class="btn primary big">
+      Choose photos or files
+      <input id="picker" type="file" multiple hidden>
+    </label>
+    <ul id="uploads" class="list"></ul>
+  </section>
+
+  <section class="card">
+    <h2>Get from Android</h2>
+    <p id="empty" class="muted">Nothing shared yet. Add files in the Android app; they will appear here.</p>
+    <ul id="files" class="list"></ul>
+    <p class="hint">
+      iPhone: <b>Save</b> puts the file in <b>Files › Downloads</b>.
+      To add a photo to the Photos app, tap <b>View</b>, then press and hold the picture and choose <b>Save to Photos</b>.
+    </p>
+  </section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var k = new URLSearchParams(location.search).get("k") || "";
+  function $(id) { return document.getElementById(id); }
+  function q(extra) { return "?k=" + encodeURIComponent(k) + (extra || ""); }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function fmt(n) {
+    if (n == null || n < 0) return "";
+    var u = ["B", "KB", "MB", "GB"], i = 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : n) + " " + u[i];
+  }
+  function iconFor(m) {
+    if (m.indexOf("video/") === 0) return "🎬";
+    if (m.indexOf("audio/") === 0) return "🎵";
+    if (m === "application/pdf") return "📕";
+    if (m.indexOf("text/") === 0) return "📄";
+    if (m.indexOf("zip") >= 0) return "🗜️";
+    return "📁";
+  }
+
+  // ---------- files shared by Android ----------
+  var lastSig = "";
+  function refresh() {
+    fetch("/api/info" + q(), { cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 403) { $("bad").hidden = false; $("device").textContent = "Not connected"; return null; }
+        return r.json();
+      })
+      .then(function (d) {
+        if (!d) return;
+        $("bad").hidden = true;
+        $("device").textContent = "Connected to " + d.device;
+        var sig = JSON.stringify(d.files);
+        if (sig !== lastSig) { lastSig = sig; render(d.files); }
+      })
+      .catch(function () {
+        $("device").textContent = "Connection lost. Is the Android app still open and on the same Wi-Fi?";
+      });
+  }
+
+  function render(files) {
+    var ul = $("files");
+    ul.textContent = "";
+    $("empty").hidden = files.length > 0;
+    files.forEach(function (f) {
+      var li = el("li", "row");
+      var isImg = f.mime.indexOf("image/") === 0;
+      if (isImg) {
+        var img = el("img", "thumb");
+        img.loading = "lazy"; img.alt = "";
+        img.src = "/dl/" + f.id + q("&inline=1");
+        li.appendChild(img);
+      } else {
+        li.appendChild(el("div", "thumb icon", iconFor(f.mime)));
+      }
+      var info = el("div", "info");
+      info.appendChild(el("div", "name", f.name));
+      info.appendChild(el("div", "muted", fmt(f.size)));
+      li.appendChild(info);
+
+      var actions = el("div", "actions");
+      if (isImg || f.mime.indexOf("video/") === 0 || f.mime === "application/pdf") {
+        var v = el("a", "btn small", "View");
+        v.href = "/dl/" + f.id + q("&inline=1");
+        v.target = "_blank";
+        actions.appendChild(v);
+      }
+      var a = el("a", "btn small primary", "Save");
+      a.href = "/dl/" + f.id + q();
+      a.setAttribute("download", f.name);
+      actions.appendChild(a);
+      li.appendChild(actions);
+      ul.appendChild(li);
+    });
+  }
+
+  // ---------- uploads to Android (one at a time) ----------
+  var queue = [], busy = false;
+
+  $("picker").addEventListener("change", function (e) {
+    var files = Array.prototype.slice.call(e.target.files);
+    files.forEach(function (f) { queue.push({ file: f, ui: addUploadRow(f) }); });
+    e.target.value = "";
+    next();
+  });
+
+  function addUploadRow(f) {
+    var li = el("li", "row");
+    var info = el("div", "info");
+    info.appendChild(el("div", "name", f.name));
+    var status = el("div", "muted", "Waiting… " + fmt(f.size));
+    info.appendChild(status);
+    var bar = el("progress"); bar.max = 1; bar.value = 0;
+    info.appendChild(bar);
+    li.appendChild(info);
+    $("uploads").insertBefore(li, $("uploads").firstChild);
+    return { status: status, bar: bar };
+  }
+
+  function next() {
+    if (busy) return;
+    var job = queue.shift();
+    if (!job) return;
+    busy = true;
+    var x = new XMLHttpRequest();
+    x.open("POST", "/up" + q("&name=" + encodeURIComponent(job.file.name)));
+    x.setRequestHeader("Content-Type", job.file.type || "application/octet-stream");
+    x.upload.onprogress = function (ev) {
+      if (!ev.lengthComputable) return;
+      job.ui.bar.value = ev.loaded / ev.total;
+      job.ui.status.textContent = fmt(ev.loaded) + " / " + fmt(ev.total);
+    };
+    x.onload = function () {
+      if (x.status === 200) {
+        job.ui.bar.value = 1;
+        job.ui.status.textContent = "Sent ✓ " + fmt(job.file.size);
+        job.ui.status.className = "ok";
+      } else {
+        job.ui.status.textContent = "Failed (" + x.status + ")";
+        job.ui.status.className = "bad";
+      }
+      busy = false; next();
+    };
+    x.onerror = function () {
+      job.ui.status.textContent = "Failed: connection lost";
+      job.ui.status.className = "bad";
+      busy = false; next();
+    };
+    x.send(job.file);
+  }
+
+  if (!k) { $("bad").hidden = false; $("device").textContent = "Not connected"; }
+  else { refresh(); setInterval(refresh, 3000); }
+})();
+</script>
+</body>
+</html>
