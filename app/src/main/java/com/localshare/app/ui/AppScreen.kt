@@ -12,28 +12,37 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,14 +53,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localshare.app.ShareMode
@@ -66,6 +76,7 @@ fun AppScreen(vm: ShareViewModel) {
     val status by vm.status.collectAsStateWithLifecycle()
     val outgoing by vm.store.outgoing.collectAsStateWithLifecycle()
     val incoming by vm.store.incoming.collectAsStateWithLifecycle()
+    var selectedTransferTab by rememberSaveable { mutableIntStateOf(0) }
 
     // --- permission for the local-only hotspot ---
     val hotspotPermission =
@@ -101,21 +112,33 @@ fun AppScreen(vm: ShareViewModel) {
         vm.store.addOutgoing(uris)
     }
 
-    Scaffold { padding ->
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         LazyColumn(
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 16.dp, end = 16.dp,
-                top = padding.calculateTopPadding() + 16.dp,
-                bottom = padding.calculateBottomPadding() + 24.dp,
+                start = 20.dp, end = 20.dp,
+                top = padding.calculateTopPadding() + 24.dp,
+                bottom = padding.calculateBottomPadding() + 32.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
-                Column {
-                    Text("LocalShare", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BrandMark()
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("LocalShare", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "LOCAL  ·  PRIVATE  ·  DIRECT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                letterSpacing = 1.1.sp,
+                            )
+                        }
+                    }
                     Text(
-                        "Share with iPhone, iPad and Mac. Works offline, nothing to install on the other device.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Move photos and files directly between phones.",
+                        style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -130,52 +153,147 @@ fun AppScreen(vm: ShareViewModel) {
                 )
             }
 
-            // ----- Android -> iPhone -----
             item {
-                Column {
-                    SectionHeader("Send to iPhone / Mac (${outgoing.size})") {
-                        if (outgoing.isNotEmpty()) TextButton(onClick = vm.store::clearOutgoing) { Text("Clear") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                        }) { Text("Add photos") }
-                        OutlinedButton(onClick = { docPicker.launch(arrayOf("*/*")) }) { Text("Add files") }
-                    }
-                    if (outgoing.isEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Tip: you can also use Share → LocalShare from your Gallery or Files app.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            items(outgoing, key = { "out-" + it.id }) { file ->
-                OutgoingRow(file, context) { vm.store.removeOutgoing(file.id) }
+                TransferTabs(
+                    selected = selectedTransferTab,
+                    outgoingCount = outgoing.size,
+                    incomingCount = incoming.size,
+                    onSelect = { selectedTransferTab = it },
+                )
             }
 
-            // ----- iPhone -> Android -----
-            item {
-                Column {
-                    HorizontalDivider()
-                    SectionHeader("Received (${incoming.size})") {
-                        if (incoming.any { it.done || it.failed }) {
-                            TextButton(onClick = vm.store::clearFinishedIncoming) { Text("Clear list") }
+            if (selectedTransferTab == 0) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SectionHeader("Ready to send") {
+                                if (outgoing.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = vm.store::clearOutgoing,
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                    ) { Text("Clear") }
+                                }
+                            }
+                            Text(
+                                "Choose what the other device can receive.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                    },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) { Text("Add photos") }
+                                OutlinedButton(
+                                    onClick = { docPicker.launch(arrayOf("*/*")) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) { Text("Add files") }
+                            }
+                            if (outgoing.isEmpty()) {
+                                Text(
+                                    "Or choose LocalShare from your Gallery or Files share menu.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
-                    if (incoming.isEmpty()) {
-                        Text(
-                            "Files sent from the iPhone appear here. Saved to Pictures, Movies or Download › LocalShare.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                }
+                items(outgoing, key = { "out-" + it.id }) { file ->
+                    OutgoingRow(file, context) { vm.store.removeOutgoing(file.id) }
+                }
+            } else {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            SectionHeader("Received on this phone") {
+                                if (incoming.any { it.done || it.failed }) {
+                                    TextButton(
+                                        onClick = vm.store::clearFinishedIncoming,
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                    ) { Text("Clear list") }
+                                }
+                            }
+                            if (incoming.isEmpty()) {
+                                Text(
+                                    "Files sent from the other device appear here. Photos go to Pictures, videos to Movies, and other files to Downloads.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
+                items(incoming.asReversed(), key = { "in-" + it.id }) { file ->
+                    IncomingRow(file, context)
+                }
             }
-            items(incoming.asReversed(), key = { "in-" + it.id }) { file ->
-                IncomingRow(file, context)
+        }
+    }
+}
+
+@Composable
+private fun TransferTabs(
+    selected: Int,
+    outgoingCount: Int,
+    incomingCount: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+            .padding(4.dp)
+            .selectableGroup(),
+    ) {
+        listOf("Send" to outgoingCount, "Receive" to incomingCount).forEachIndexed { index, (label, count) ->
+            val isSelected = selected == index
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        RoundedCornerShape(12.dp),
+                    )
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) },
+                    )
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "$label  $count",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
             }
         }
     }
@@ -188,23 +306,60 @@ private fun ConnectionCard(
     onStartWifi: () -> Unit,
     onStop: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             when (status) {
                 ShareStatus.Idle, is ShareStatus.Error -> {
                     if (status is ShareStatus.Error) {
-                        Text(status.message, color = MaterialTheme.colorScheme.error)
-                    }
-                    Text("How should the other device connect?", fontWeight = FontWeight.SemiBold)
-                    Button(onClick = onStartHotspot, modifier = Modifier.fillMaxWidth()) {
-                        Text("Phone hotspot (no Wi-Fi or internet needed)")
-                    }
-                    OutlinedButton(onClick = onStartWifi, modifier = Modifier.fillMaxWidth()) {
-                        Text("Same Wi-Fi network")
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                        ) {
+                            Text(
+                                status.message,
+                                modifier = Modifier.padding(12.dp),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                     Text(
-                        "Both options are offline: files go directly between the two devices and use no mobile data.",
-                        style = MaterialTheme.typography.bodySmall,
+                        "Create a local link",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Choose how the other device connects.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = onStartHotspot,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Text("Start phone hotspot")
+                    }
+                    Text(
+                        "Direct connection. No router or internet needed.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = onStartWifi,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Text("Use the same Wi-Fi")
+                    }
+                    Text(
+                        "Transfers stay on your local network.",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -212,7 +367,7 @@ private fun ConnectionCard(
                 ShareStatus.Starting -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(24.dp))
                     Spacer(Modifier.size(12.dp))
-                    Text("Starting…")
+                    Text("Setting up your local link…", style = MaterialTheme.typography.bodyLarge)
                 }
 
                 is ShareStatus.Ready -> ReadyContent(status, onStop)
@@ -234,43 +389,56 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
     }
 
     if (step == 1 && hasWifiStep) {
-        Text("On iPhone: open the Camera, point it at this code and tap \"Join\".", fontWeight = FontWeight.SemiBold)
+        Text(
+            "On the other phone, scan to join LocalShare Wi-Fi.",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         QrImage(QrCode.wifiPayload(status.ssid!!, status.password))
-        SelectionContainer {
-            Column {
-                Text("Wi-Fi name: ${status.ssid}", fontFamily = FontFamily.Monospace)
-                if (!status.password.isNullOrEmpty()) {
-                    Text("Password: ${status.password}", fontFamily = FontFamily.Monospace)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            SelectionContainer {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Wi-Fi name", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(status.ssid!!, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace)
+                    if (!status.password.isNullOrEmpty()) {
+                        Text("Password", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(status.password, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace)
+                    }
                 }
             }
         }
         Text(
-            "Mac: join this Wi-Fi from the menu bar. The iPhone may say \"No Internet Connection\"; that's normal.",
-            style = MaterialTheme.typography.bodySmall,
+            "A \"No internet\" message is expected; the connection is only for file transfer.",
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(onClick = { step = 2 }, modifier = Modifier.fillMaxWidth()) { Text("Joined → next") }
+        Button(
+            onClick = { step = 2 },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            shape = RoundedCornerShape(16.dp),
+        ) { Text("I’m connected") }
     } else if (status.url == null) {
-        // Hotspot is running but its address could not be detected on this phone.
-        Text("Almost there: one manual step.", fontWeight = FontWeight.SemiBold)
+        Text("Find the router address", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Text(
-            "1. On the iPhone open Settings › Wi-Fi and tap (i) next to \"${status.ssid}\".\n" +
-                "2. Look at \"Router\" (for example 192.168.49.1).\n" +
-                "3. In Safari, type the address below, replacing ROUTER with that number:"
+            "On the other device, open details for \"${status.ssid}\" in Wi-Fi settings. Use its Router or Gateway address in the link below:"
         )
         SelectionContainer {
             Text("http://ROUTER:${status.port}/?k=${status.token}", fontFamily = FontFamily.Monospace)
         }
         Text(
-            "Mac: System Settings › Wi-Fi › Details › TCP/IP › Router.",
-            style = MaterialTheme.typography.bodySmall,
+            "Replace ROUTER with that address, then open the link in a browser.",
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         status.diagnostics?.let {
             SelectionContainer {
                 Text(
                     "Debug info (please send to developer): $it",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -278,37 +446,92 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
         }
     } else {
         Text(
-            if (status.mode == ShareMode.WIFI) "Make sure the iPhone/Mac is on the same Wi-Fi, then scan with the Camera."
-            else "Now scan this code with the iPhone Camera. It opens in Safari.",
+            if (status.mode == ShareMode.WIFI) {
+                "Connect the other device to the same Wi-Fi, then scan to open the transfer page."
+            } else {
+                "On the other device, scan to open the transfer page in its browser."
+            },
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
         QrImage(status.url)
-        Text("Or type this in Safari:", style = MaterialTheme.typography.bodySmall)
-        SelectionContainer { Text(status.url, fontFamily = FontFamily.Monospace) }
+        Text("Or open this link:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            SelectionContainer {
+                Text(
+                    status.url,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
     }
 
-    OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) { Text("Stop sharing") }
+    OutlinedButton(
+        onClick = onStop,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(16.dp),
+    ) { Text("Stop sharing") }
 }
 
 @Composable
 private fun StepButton(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    if (selected) Button(onClick = onClick, modifier = modifier) { Text(label) }
-    else OutlinedButton(onClick = onClick, modifier = modifier) { Text(label) }
+    if (selected) {
+        Button(
+            onClick = onClick,
+            modifier = modifier.heightIn(min = 48.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) { Text(label) }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            modifier = modifier.heightIn(min = 48.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) { Text(label) }
+    }
 }
 
 @Composable
 private fun QrImage(text: String) {
     val bitmap = remember(text) { QrCode.bitmap(text).asImageBitmap() }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = "QR code",
-            modifier = Modifier
-                .size(240.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White)
-                .padding(8.dp),
-        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color.White,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = "QR code",
+                modifier = Modifier
+                    .size(240.dp)
+                    .padding(10.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrandMark() {
+    Surface(
+        modifier = Modifier.size(48.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primary,
+    ) {
+        Row(
+            Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Box(Modifier.size(9.dp).background(Color.White, CircleShape))
+            Box(Modifier.width(10.dp).height(2.dp).background(Color.White.copy(alpha = 0.8f)))
+            Box(Modifier.size(9.dp).background(Color.White.copy(alpha = 0.7f), CircleShape))
+        }
     }
 }
 
@@ -319,52 +542,119 @@ private fun SectionHeader(title: String, action: @Composable () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            title,
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         action()
     }
 }
 
 @Composable
 private fun OutgoingRow(file: OutgoingFile, context: Context, onRemove: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                size(context, file.size),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FileTypeMark(fileMark(file.mime))
+            Column(Modifier.weight(1f)) {
+                Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    size(context, file.size),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(
+                onClick = onRemove,
+                modifier = Modifier.heightIn(min = 44.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
+            ) { Text("Remove") }
         }
-        TextButton(onClick = onRemove) { Text("Remove") }
     }
 }
 
 @Composable
 private fun IncomingRow(file: IncomingFile, context: Context) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            when {
-                file.failed -> Text("Failed", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                file.done -> Text(
-                    "Saved · ${size(context, file.total)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                else -> {
-                    val p = if (file.total > 0) file.received.toFloat() / file.total else 0f
-                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-                    Text(
-                        "${size(context, file.received)} / ${size(context, file.total)}",
-                        style = MaterialTheme.typography.bodySmall,
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FileTypeMark(fileMark(file.mime))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                when {
+                    file.failed -> Text(
+                        "Transfer failed",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
+                    file.done -> Text(
+                        "Saved · ${size(context, file.total)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                    else -> {
+                        val p = if (file.total > 0) file.received.toFloat() / file.total else 0f
+                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                        Text(
+                            "${size(context, file.received)} / ${size(context, file.total)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
-        }
-        if (file.done && file.uri != null) {
-            TextButton(onClick = { openFile(context, file) }) { Text("Open") }
+            if (file.done && file.uri != null) {
+                TextButton(
+                    onClick = { openFile(context, file) },
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                ) { Text("Open") }
+            }
         }
     }
+}
+
+@Composable
+private fun FileTypeMark(label: String) {
+    Surface(
+        modifier = Modifier.size(44.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+private fun fileMark(mime: String): String = when {
+    mime.startsWith("image/") -> "IMG"
+    mime.startsWith("video/") -> "VID"
+    mime == "application/pdf" -> "PDF"
+    else -> "FILE"
 }
 
 private fun openFile(context: Context, file: IncomingFile) {

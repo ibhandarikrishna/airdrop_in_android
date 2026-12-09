@@ -7,72 +7,162 @@
 <title>LocalShare</title>
 <style>
   :root {
-    --bg: #f2f2f7; --card: #ffffff; --text: #1c1c1e; --muted: #6e6e73;
-    --accent: #1e6fd9; --line: #e5e5ea; --ok: #1f9d55; --bad: #d93025;
+    --bg: #f3f3f9; --card: #fff; --surface: #f3f3f9; --text: #000;
+    --muted: rgba(60, 60, 67, .78); --line: rgba(60, 60, 67, .22);
+    --accent: #5856d6; --accent-soft: rgba(88, 86, 214, .12); --accent-ink: #fff;
+    --signal: var(--accent); --gradient: linear-gradient(160deg, #6663d6, #5856d6);
+    --glow: rgba(88, 86, 214, .25); --ok: #1f7a35; --bad: #d70015;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 6px 18px rgba(40, 40, 100, .06);
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #000; --card: #1c1c1e; --text: #f2f2f7; --muted: #98989d; --line: #2c2c2e; }
+    :root {
+      --bg: #000; --card: #1c1c1e; --surface: #2c2c2e; --text: #fff;
+      --muted: rgba(235, 235, 245, .64); --line: rgba(84, 84, 88, .55);
+      --accent: #7d7aff; --accent-soft: rgba(125, 122, 255, .2); --accent-ink: #fff;
+      --signal: var(--accent); --gradient: linear-gradient(160deg, #6663e6, #5e5ce6);
+      --glow: rgba(94, 92, 230, .35); --ok: #30d158; --bad: #ff453a;
+      --shadow: none;
+    }
   }
   * { box-sizing: border-box; }
+  :root { color-scheme: light dark; }
   body {
-    margin: 0; background: var(--bg); color: var(--text);
-    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh; margin: 0; background: var(--bg); color: var(--text);
+    font: 400 17px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Roboto, system-ui, sans-serif;
+    letter-spacing: -.01em; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
   }
-  header { padding: 20px 16px 8px; }
-  h1 { margin: 0; font-size: 28px; }
-  h2 { margin: 0 0 12px; font-size: 18px; }
-  main { padding: 0 12px 24px; max-width: 640px; margin: 0 auto; }
-  .card { background: var(--card); border-radius: 14px; padding: 16px; margin: 12px 0; }
-  .muted { color: var(--muted); font-size: 14px; }
-  .btn {
-    display: inline-block; text-align: center; text-decoration: none; cursor: pointer;
-    border-radius: 10px; padding: 12px 16px; font-weight: 600;
-    background: var(--line); color: var(--text); border: 0; font-size: 16px;
+  header { max-width: 600px; margin: 0 auto; padding: 28px 20px 8px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark {
+    display: flex; width: 48px; height: 48px; flex: none; align-items: center; justify-content: center;
+    gap: 3px; border-radius: 16px; background: var(--gradient); box-shadow: 0 6px 16px var(--glow);
   }
-  .btn.primary { background: var(--accent); color: #fff; }
-  .btn.big { display: block; width: 100%; padding: 16px; font-size: 17px; }
-  .btn.small { padding: 8px 12px; font-size: 14px; }
-  .list { list-style: none; margin: 12px 0 0; padding: 0; }
-  .row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
-  .thumb { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex: none; background: var(--line); }
-  .icon { display: flex; align-items: center; justify-content: center; font-size: 24px; }
+  .brand-mark span { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, .96); }
+  .brand-mark span:last-child { opacity: .7; }
+  .brand-mark i { width: 10px; height: 2px; border-radius: 2px; background: rgba(255, 255, 255, .8); }
+  .eyebrow {
+    margin: 0 0 2px; color: var(--accent); font-size: 12px; font-weight: 700;
+    letter-spacing: .1em; line-height: 1.3;
+  }
+  h1 { margin: 0; font-size: clamp(32px, 8vw, 38px); line-height: 1.12; letter-spacing: -.035em; font-weight: 800; }
+  h2 { margin: 0 0 12px; font-size: 20px; line-height: 1.25; letter-spacing: -.02em; }
+  .tagline { margin: 18px 0 12px; color: var(--muted); font-size: 17px; }
+  .status-line {
+    display: inline-flex; min-height: 32px; align-items: center; gap: 8px; padding: 5px 11px;
+    border: 1px solid var(--line); border-radius: 999px; background: var(--card);
+    color: var(--muted); font-size: 14px;
+  }
+  .status-line::before { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); content: ""; }
+  .status-line.connected::before { background: var(--ok); }
+  .status-line.error::before { background: var(--bad); }
+  main { max-width: 600px; margin: 0 auto; padding: 0 16px 32px; }
+  .card {
+    margin: 16px 0; padding: 20px; border: 1px solid var(--line); border-radius: 16px;
+    background: var(--card); box-shadow: var(--shadow);
+  }
+  .tabs {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;
+    margin: 16px 0; padding: 4px; border-radius: 16px; background: var(--surface);
+  }
+  .tab {
+    min-height: 48px; border: 0; border-radius: 12px; padding: 8px 12px;
+    background: transparent; color: var(--muted); cursor: pointer;
+    font: inherit; font-size: 15px; font-weight: 600;
+  }
+  .tab[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
+  .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .muted { color: var(--muted); font-size: 15px; }
+  .btn {
+    display: flex; min-height: 50px; align-items: center; justify-content: center; text-align: center;
+    text-decoration: none; cursor: pointer; border: 0; border-radius: 16px;
+    padding: 12px 16px; background: var(--surface); color: var(--text);
+    font: inherit; font-size: 17px; font-weight: 600; line-height: 1.25;
+    transition: background-color .15s ease, border-color .15s ease, transform .15s ease;
+  }
+  .btn:hover { background: var(--accent-soft); }
+  .btn:active { transform: scale(.97); }
+  .btn:focus-within, a.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .file-input {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap;
+  }
+  .file-choice { position: relative; }
+  .file-choice + .file-choice { margin-top: 8px; }
+  .btn.primary { background: var(--gradient); color: var(--accent-ink); box-shadow: 0 6px 16px var(--glow); }
+  .btn.primary:hover { filter: brightness(.96); }
+  .btn.big { width: 100%; min-height: 52px; }
+  .btn.small { min-height: 44px; padding: 8px 12px; font-size: 14px; }
+  .list { list-style: none; margin: 16px 0 0; padding: 0; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .thumb {
+    display: flex; width: 48px; height: 48px; align-items: center; justify-content: center;
+    flex: none; border-radius: 12px; background: var(--accent-soft); object-fit: cover;
+  }
+  .icon { color: var(--signal); font-size: 22px; }
   .info { flex: 1; min-width: 0; }
   .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-  .actions { display: flex; gap: 6px; flex: none; }
-  progress { width: 100%; height: 6px; margin-top: 6px; accent-color: var(--accent); }
-  .ok { color: var(--ok); } .bad { color: var(--bad); }
-  .hint { font-size: 13px; color: var(--muted); margin: 12px 0 0; }
-  .alert { border: 2px solid var(--bad); }
+  .actions { display: flex; gap: 8px; flex: none; }
+  progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--signal); }
+  .ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
+  .hint { margin: 14px 0 0; color: var(--muted); font-size: 14px; }
+  .empty-state { margin: 0; padding: 14px; border: 1px dashed var(--line); border-radius: 16px; background: var(--surface); }
+  .alert { border-color: var(--bad); background: var(--card); }
+  @media (max-width: 380px) {
+    .card { padding: 16px; border-radius: 20px; }
+    .row { flex-wrap: wrap; }
+    .actions { width: 100%; justify-content: flex-end; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+  }
+  @media (prefers-contrast: more) {
+    :root { --muted: var(--text); --line: #64646c; }
+  }
+  @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+    :root { --line: #b0b0b8; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <h1>LocalShare</h1>
-  <div id="device" class="muted">Connecting…</div>
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true"><span></span><i></i><span></span></div>
+    <div>
+      <p class="eyebrow">LOCAL · PRIVATE · DIRECT</p>
+      <h1>LocalShare</h1>
+    </div>
+  </div>
+  <p class="tagline">Move photos and files directly between phones.</p>
+  <div id="device" class="status-line" role="status" aria-live="polite">Connecting…</div>
 </header>
 <main>
-  <section class="card alert" id="bad" hidden>
+  <section class="card alert" id="bad" role="alert" hidden>
     <b>This link has expired.</b><br>
     <span class="muted">Scan the QR code on the Android phone again.</span>
   </section>
 
-  <section class="card">
+  <div id="transfer-tabs" class="tabs" role="tablist" aria-label="Transfer direction">
+    <button id="tab-send" class="tab" type="button" role="tab" aria-selected="true" aria-controls="send-panel">Send</button>
+    <button id="tab-receive" class="tab" type="button" role="tab" aria-selected="false" aria-controls="receive-panel" tabindex="-1">Receive</button>
+  </div>
+
+  <section id="send-panel" class="card" role="tabpanel" aria-labelledby="tab-send" tabindex="0">
     <h2>Send to Android</h2>
-    <label class="btn primary big">
+    <label class="btn primary big file-choice">
       Choose photos or videos
-      <input id="media-picker" type="file" accept="image/*,video/*" multiple hidden>
+      <input id="media-picker" class="file-input" type="file" accept="image/*,video/*" multiple>
     </label>
-    <label class="btn big" style="margin-top: 8px">
+    <label class="btn big file-choice">
       Choose other files
-      <input id="file-picker" type="file" multiple hidden>
+      <input id="file-picker" class="file-input" type="file" multiple>
     </label>
     <ul id="uploads" class="list"></ul>
   </section>
 
-  <section class="card">
+  <section id="receive-panel" class="card" role="tabpanel" aria-labelledby="tab-receive" tabindex="0" hidden>
     <h2>Get from Android</h2>
-    <p id="empty" class="muted">Nothing shared yet. Add files in the Android app; they will appear here.</p>
+    <p id="empty" class="muted empty-state">Nothing shared yet. Add files in the other phone’s app and they’ll appear here.</p>
     <ul id="files" class="list"></ul>
     <p class="hint">
       iPhone: <b>Save</b> puts the file in <b>Files › Downloads</b>.
@@ -86,6 +176,40 @@
   "use strict";
   var k = new URLSearchParams(location.search).get("k") || "";
   function $(id) { return document.getElementById(id); }
+  var transferTabs = [
+    { button: $("tab-send"), panel: $("send-panel") },
+    { button: $("tab-receive"), panel: $("receive-panel") }
+  ];
+  function selectTransferTab(index, moveFocus) {
+    transferTabs.forEach(function (tab, i) {
+      var selected = i === index;
+      tab.button.setAttribute("aria-selected", selected ? "true" : "false");
+      tab.button.tabIndex = selected ? 0 : -1;
+      tab.panel.hidden = !selected;
+    });
+    if (moveFocus) transferTabs[index].button.focus();
+  }
+  transferTabs.forEach(function (tab, index) {
+    tab.button.addEventListener("click", function () { selectTransferTab(index, false); });
+  });
+  $("transfer-tabs").addEventListener("keydown", function (event) {
+    var selected = transferTabs.findIndex(function (tab) {
+      return tab.button.getAttribute("aria-selected") === "true";
+    });
+    var next;
+    if (event.key === "ArrowRight") next = (selected + 1) % transferTabs.length;
+    else if (event.key === "ArrowLeft") next = (selected + transferTabs.length - 1) % transferTabs.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = transferTabs.length - 1;
+    else return;
+    event.preventDefault();
+    selectTransferTab(next, true);
+  });
+  function setDeviceStatus(text, state) {
+    var status = $("device");
+    status.textContent = text;
+    status.className = "status-line" + (state === "error" ? " error" : "");
+  }
   function q(extra) { return "?k=" + encodeURIComponent(k) + (extra || ""); }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -96,7 +220,7 @@
   function fmt(n) {
     if (n == null || n < 0) return "";
     var u = ["B", "KB", "MB", "GB"], i = 0;
-    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
     return (i ? n.toFixed(1) : n) + " " + u[i];
   }
   function iconFor(m) {
@@ -113,18 +237,18 @@
   function refresh() {
     fetch("/api/info" + q(), { cache: "no-store" })
       .then(function (r) {
-        if (r.status === 403) { $("bad").hidden = false; $("device").textContent = "Not connected"; return null; }
+        if (r.status === 403) { $("bad").hidden = false; setDeviceStatus("Not connected", "error"); return null; }
         return r.json();
       })
       .then(function (d) {
         if (!d) return;
         $("bad").hidden = true;
-        $("device").textContent = "Connected to " + d.device;
+        setDeviceStatus("Connected to " + d.device, "connected");
         var sig = JSON.stringify(d.files);
         if (sig !== lastSig) { lastSig = sig; render(d.files); }
       })
       .catch(function () {
-        $("device").textContent = "Connection lost. Is the Android app still open and on the same Wi-Fi?";
+        setDeviceStatus("Connection lost. Is the other phone still sharing?", "error");
       });
   }
 
@@ -221,7 +345,7 @@
     x.send(job.file);
   }
 
-  if (!k) { $("bad").hidden = false; $("device").textContent = "Not connected"; }
+  if (!k) { $("bad").hidden = false; setDeviceStatus("Not connected", "error"); }
   else { refresh(); setInterval(refresh, 3000); }
 })();
 </script>
