@@ -1,4 +1,4 @@
-# LocalShare – setup and test guide (2026-12-09)
+# Air Share – setup and test guide (2026-12-09)
 
 Offline file sharing from Android to iPhone, iPad and Mac. Nothing is installed on the Apple device; it uses Safari.
 
@@ -10,12 +10,12 @@ Offline file sharing from Android to iPhone, iPad and Mac. Nothing is installed 
 
 ## Use (no internet needed)
 **Phone hotspot mode** works anywhere: no router, no mobile data.
-1. Open LocalShare and tap **Phone hotspot**. Allow the "Nearby devices" (or Location) permission.
+1. Open Air Share and tap **Phone hotspot**. Allow the "Nearby devices" (or Location) permission.
 2. iPhone: open the Camera, scan QR **1** and tap **Join**. iOS may say "No Internet Connection"; that's expected.
 3. Tap **2. Open page** on Android. Scan QR **2** with the iPhone Camera and Safari opens.
-4. MacBook: open Wi-Fi from the menu bar, select the LocalShare network shown in the app, and enter its password. Stay connected if macOS reports no internet. Tap **2. Open page** on Android, then use **Share link** to send the address to your MacBook or type the displayed address in Safari, including `#` and the 8-character code. This is an offline local link, not a public URL shortener.
+4. MacBook: open Wi-Fi from the menu bar, select the hotspot network shown in the app, and enter its password. Stay connected if macOS reports no internet. Tap **2. Open page** on Android, then type the displayed base address in Safari and enter the 8-character code on the page; uppercase or lowercase is fine. Or use **Share link** to send the full link. This works only on the local network and doesn’t use a public URL shortener.
 5. iPhone → Android: tap **Choose photos or files**. When using the transfer page in an Android browser, its photos/videos button opens the regular file browser to select the original file.
-   Android → iPhone: add files in the app (or use *Share → LocalShare* from the Gallery), then tap **Save** in Safari.
+   Android → iPhone: add files in the app (or use *Share → Air Share* from the Gallery), then tap **Save** in Safari.
 
 **Same Wi-Fi mode:** both devices are on the same router; only QR 2 is used. On MacBook, open the displayed address in Safari or use **Share link**. Traffic stays on the local network.
 It doesn't work on networks with "client isolation" (many hotel and office networks).
@@ -29,8 +29,8 @@ It doesn't work on networks with "client isolation" (many hotel and office netwo
 |---|---|
 | "Turn off your normal mobile hotspot" | Turn off the regular tethering hotspot, and try turning Wi-Fi off. |
 | "Location is turned off" (Android 10–12) | Turn on Location. The local-only hotspot API requires it. |
-| Safari can't load the page | Check the iPhone is still on the LocalShare Wi-Fi. Keep the Android app open (the screen stays on). |
-| An Android phone can't open the page while mobile data is on | Android may route the browser over mobile data because LocalShare Wi-Fi has no internet. Temporarily turn off mobile data or disable automatic switching to mobile data, then retry. Or connect both phones to the same Wi-Fi and choose **Same Wi-Fi**. |
+| Safari can't load the page | Check the iPhone is still connected to the phone's hotspot Wi-Fi. Keep the Android app open (the screen stays on). |
+| An Android phone can't open the page while mobile data is on | Android may route the browser over mobile data because the Air Share hotspot has no internet. Temporarily turn off mobile data or disable automatic switching to mobile data, then retry. Or connect both phones to the same Wi-Fi and choose **Same Wi-Fi**. |
 | "This link has expired" | Every start makes a new secret key. Scan the QR code again. |
 
 ## Known limits (v0.1)

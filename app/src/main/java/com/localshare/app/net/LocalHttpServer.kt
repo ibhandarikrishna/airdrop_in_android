@@ -103,7 +103,8 @@ class LocalHttpServer(
 
             req.path == "/favicon.ico" -> sendText(out, 404, "Not found")
 
-            req.query["k"] != token -> sendJson(out, 403, JSONObject().put("error", "bad_token"))
+            req.query["k"]?.equals(token, ignoreCase = true) != true ->
+                sendJson(out, 403, JSONObject().put("error", "bad_token"))
 
             req.method == "GET" && req.path == "/api/info" -> sendJson(out, 200, info())
 

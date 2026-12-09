@@ -30,10 +30,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
@@ -55,9 +53,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.localshare.app.R
 import com.localshare.app.ShareMode
 import com.localshare.app.ShareStatus
 import com.localshare.app.ShareViewModel
@@ -129,7 +130,7 @@ fun AppScreen(vm: ShareViewModel) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         BrandMark()
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("LocalShare", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            Text("Air Share", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Text(
                                 "LOCAL  ·  PRIVATE  ·  DIRECT",
                                 style = MaterialTheme.typography.labelSmall,
@@ -139,7 +140,7 @@ fun AppScreen(vm: ShareViewModel) {
                         }
                     }
                     Text(
-                        "Move photos and files directly between phones.",
+                        "Move photos and files directly between your devices.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -205,7 +206,7 @@ fun AppScreen(vm: ShareViewModel) {
                             }
                             if (outgoing.isEmpty()) {
                                 Text(
-                                    "Or choose LocalShare from your Gallery or Files share menu.",
+                                    "Or choose Air Share from your Gallery or Files share menu.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -393,7 +394,7 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
 
     if (step == 1 && hasWifiStep) {
         Text(
-            "Phone: scan to join LocalShare Wi-Fi. MacBook: open the Wi-Fi menu, select LocalShare Wi-Fi, and enter the password below.",
+            "Phone: scan to join the shown Wi-Fi. MacBook: open the Wi-Fi menu, select \"${status.ssid}\", and enter the password below.",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
@@ -450,31 +451,52 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
     } else {
         Text(
             if (status.mode == ShareMode.HOTSPOT) {
-                "Phone: scan the QR code to open the transfer page. MacBook: connect to LocalShare Wi-Fi, then open the link below in Safari."
+                "Phone: scan the QR code to open the transfer page. MacBook: connect to the Wi-Fi shown above, open the address below in Safari, then enter the code."
             } else {
-                "Phone: scan the QR code to open the transfer page. MacBook: connect to the same Wi-Fi as Android, then open the link below in Safari."
+                "Phone: scan the QR code to open the transfer page. MacBook: connect to the same Wi-Fi as Android, open the address below in Safari, then enter the code."
             },
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
         QrImage(status.url)
-        Text("Or open this link:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("MacBook manual entry:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
         ) {
             SelectionContainer {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Address", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(status.url.substringBefore("#"), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+        Text(
+            "8-character code (not case-sensitive)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+        ) {
+            SelectionContainer {
                 Text(
-                    status.url,
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
+                    status.token.uppercase(),
+                    modifier = Modifier.padding(14.dp),
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
         }
         Text(
-            "To type it on a MacBook, include the # and all 8 code characters. This local link only works while sharing is active.",
+            "Open the address in a browser and enter the code on the page. Uppercase or lowercase is fine. It only works while sharing is active on the same local network.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -482,7 +504,7 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
             OutlinedButton(
                 onClick = {
                     context.getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(ClipData.newPlainText("LocalShare link", status.url))
+                        .setPrimaryClip(ClipData.newPlainText("Air Share link", status.url))
                     Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -549,20 +571,21 @@ private fun QrImage(text: String) {
 
 @Composable
 private fun BrandMark() {
-    Surface(
-        modifier = Modifier.size(48.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.primary,
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(16.dp)),
     ) {
-        Row(
-            Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            Box(Modifier.size(9.dp).background(Color.White, CircleShape))
-            Box(Modifier.width(10.dp).height(2.dp).background(Color.White.copy(alpha = 0.8f)))
-            Box(Modifier.size(9.dp).background(Color.White.copy(alpha = 0.7f), CircleShape))
-        }
+        Image(
+            painter = painterResource(R.drawable.ic_launcher_background),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Image(
+            painter = painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
@@ -705,7 +728,7 @@ private fun shareLink(context: Context, link: String) {
         putExtra(Intent.EXTRA_TEXT, link)
     }
     try {
-        context.startActivity(Intent.createChooser(sendIntent, "Share LocalShare link"))
+        context.startActivity(Intent.createChooser(sendIntent, "Share Air Share link"))
     } catch (e: ActivityNotFoundException) {
         Toast.makeText(context, "No app can share this link", Toast.LENGTH_SHORT).show()
     }
