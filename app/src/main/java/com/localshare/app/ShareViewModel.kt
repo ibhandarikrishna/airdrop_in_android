@@ -25,9 +25,13 @@ sealed interface ShareStatus {
     data object Starting : ShareStatus
     data class Ready(
         val mode: ShareMode,
-        val url: String,
+        /** Null when the hotspot address could not be detected: the UI shows a manual fallback. */
+        val url: String?,
+        val port: Int,
+        val token: String,
         val ssid: String? = null,
         val password: String? = null,
+        val diagnostics: String? = null,
     ) : ShareStatus
     data class Error(val message: String) : ShareStatus
 }
@@ -64,7 +68,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                     if (ip == null) {
                         fail("This phone is not connected to Wi-Fi. Connect both devices to the same Wi-Fi, or use Phone hotspot.")
                     } else {
-                        _status.value = ShareStatus.Ready(mode, url(ip, srv.port, token))
+                        _status.value = ShareStatus.Ready(mode, url(ip, srv.port, token), srv.port, token)
                     }
                 }
 
@@ -75,13 +79,18 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                         onStarted = { creds ->
                             viewModelScope.launch {
                                 val ip = waitForHotspotIp()
-                                if (ip == null) {
-                                    fail("Hotspot started but its address was not found. Try again.")
-                                } else {
-                                    _status.value = ShareStatus.Ready(
-                                        mode, url(ip, srv.port, token), creds.ssid, creds.password,
-                                    )
-                                }
+                                if (_status.value !is ShareStatus.Starting) return@launch // stopped meanwhile
+                                // Keep the hotspot running even if the address is unknown:
+                                // the user can read it on the iPhone (Wi-Fi › (i) › Router).
+                                _status.value = ShareStatus.Ready(
+                                    mode = mode,
+                                    url = ip?.let { url(it, srv.port, token) },
+                                    port = srv.port,
+                                    token = token,
+                                    ssid = creds.ssid,
+                                    password = creds.password,
+                                    diagnostics = if (ip == null) NetworkUtils.diagnostics(getApplication()) else null,
+                                )
                             }
                         },
                         onStopped = {
@@ -111,9 +120,9 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The hotspot interface can take a moment to get its IP address. */
     private suspend fun waitForHotspotIp(): String? {
-        repeat(15) {
+        repeat(25) {
             NetworkUtils.hotspotIp(getApplication())?.let { return it }
-            delay(300)
+            delay(400)
         }
         return null
     }

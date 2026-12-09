@@ -250,6 +250,32 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Button(onClick = { step = 2 }, modifier = Modifier.fillMaxWidth()) { Text("Joined → next") }
+    } else if (status.url == null) {
+        // Hotspot is running but its address could not be detected on this phone.
+        Text("Almost there: one manual step.", fontWeight = FontWeight.SemiBold)
+        Text(
+            "1. On the iPhone open Settings › Wi-Fi and tap (i) next to \"${status.ssid}\".\n" +
+                "2. Look at \"Router\" (for example 192.168.49.1).\n" +
+                "3. In Safari, type the address below, replacing ROUTER with that number:"
+        )
+        SelectionContainer {
+            Text("http://ROUTER:${status.port}/?k=${status.token}", fontFamily = FontFamily.Monospace)
+        }
+        Text(
+            "Mac: System Settings › Wi-Fi › Details › TCP/IP › Router.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        status.diagnostics?.let {
+            SelectionContainer {
+                Text(
+                    "Debug info (please send to developer): $it",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     } else {
         Text(
             if (status.mode == ShareMode.WIFI) "Make sure the iPhone/Mac is on the same Wi-Fi, then scan with the Camera."
