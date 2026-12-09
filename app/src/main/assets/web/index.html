@@ -60,8 +60,12 @@
   <section class="card">
     <h2>Send to Android</h2>
     <label class="btn primary big">
-      Choose photos or files
-      <input id="picker" type="file" multiple hidden>
+      Choose photos or videos
+      <input id="media-picker" type="file" accept="image/*,video/*" multiple hidden>
+    </label>
+    <label class="btn big" style="margin-top: 8px">
+      Choose other files
+      <input id="file-picker" type="file" multiple hidden>
     </label>
     <ul id="uploads" class="list"></ul>
   </section>
@@ -163,12 +167,14 @@
   // ---------- uploads to Android (one at a time) ----------
   var queue = [], busy = false;
 
-  $("picker").addEventListener("change", function (e) {
+  function queueFiles(e) {
     var files = Array.prototype.slice.call(e.target.files);
     files.forEach(function (f) { queue.push({ file: f, ui: addUploadRow(f) }); });
     e.target.value = "";
     next();
-  });
+  }
+  $("media-picker").addEventListener("change", queueFiles);
+  $("file-picker").addEventListener("change", queueFiles);
 
   function addUploadRow(f) {
     var li = el("li", "row");
