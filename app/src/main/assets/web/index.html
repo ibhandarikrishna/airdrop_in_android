@@ -150,13 +150,14 @@
   <section id="send-panel" class="card" role="tabpanel" aria-labelledby="tab-send" tabindex="0">
     <h2>Send to Android</h2>
     <label class="btn primary big file-choice">
-      Choose photos or videos
+      <span id="media-picker-label">Choose photos or videos</span>
       <input id="media-picker" class="file-input" type="file" accept="image/*,video/*" multiple>
     </label>
-    <label class="btn big file-choice">
-      Choose other files
+    <label id="file-picker-choice" class="btn big file-choice">
+      Browse originals or other files
       <input id="file-picker" class="file-input" type="file" multiple>
     </label>
+    <p id="media-picker-hint" class="hint">On Android, if a photo or video arrives smaller than expected, use the file browser above and select the original file.</p>
     <ul id="uploads" class="list"></ul>
   </section>
 
@@ -174,8 +175,14 @@
 <script>
 (function () {
   "use strict";
-  var k = new URLSearchParams(location.search).get("k") || "";
+  var k = location.hash.slice(1) || new URLSearchParams(location.search).get("k") || "";
   function $(id) { return document.getElementById(id); }
+  if (/Android/i.test(navigator.userAgent)) {
+    $("media-picker").removeAttribute("accept");
+    $("media-picker-label").textContent = "Choose original files";
+    $("file-picker-choice").hidden = true;
+    $("media-picker-hint").textContent = "Select the original photo or video in your file browser.";
+  }
   var transferTabs = [
     { button: $("tab-send"), panel: $("send-panel") },
     { button: $("tab-receive"), panel: $("receive-panel") }

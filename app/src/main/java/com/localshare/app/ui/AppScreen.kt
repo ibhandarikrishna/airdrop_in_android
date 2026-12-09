@@ -2,6 +2,8 @@ package com.localshare.app.ui
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -378,6 +380,7 @@ private fun ConnectionCard(
 
 @Composable
 private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
+    val context = LocalContext.current
     val hasWifiStep = status.mode == ShareMode.HOTSPOT && status.ssid != null
     var step by rememberSaveable(status.url) { mutableIntStateOf(if (hasWifiStep) 1 else 2) }
 
@@ -390,7 +393,7 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
 
     if (step == 1 && hasWifiStep) {
         Text(
-            "On the other phone, scan to join LocalShare Wi-Fi.",
+            "Phone: scan to join LocalShare Wi-Fi. MacBook: open the Wi-Fi menu, select LocalShare Wi-Fi, and enter the password below.",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
@@ -446,10 +449,10 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
         }
     } else {
         Text(
-            if (status.mode == ShareMode.WIFI) {
-                "Connect the other device to the same Wi-Fi, then scan to open the transfer page."
+            if (status.mode == ShareMode.HOTSPOT) {
+                "Phone: scan the QR code to open the transfer page. MacBook: connect to LocalShare Wi-Fi, then open the link below in Safari."
             } else {
-                "On the other device, scan to open the transfer page in its browser."
+                "Phone: scan the QR code to open the transfer page. MacBook: connect to the same Wi-Fi as Android, then open the link below in Safari."
             },
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
@@ -469,6 +472,34 @@ private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
                     fontFamily = FontFamily.Monospace,
                 )
             }
+        }
+        Text(
+            "To type it on a MacBook, include the # and all 8 code characters. This local link only works while sharing is active.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = {
+                    context.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("LocalShare link", status.url))
+                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) { Text("Copy link") }
+            Button(
+                onClick = { shareLink(context, status.url) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) { Text("Share link") }
+        }
+        if (status.mode == ShareMode.HOTSPOT) {
+            Text(
+                "If the page won't open on another Android phone, it may be using mobile data instead of this no-internet Wi-Fi. Temporarily turn off mobile data or disable automatic switching to mobile data, then try again. Alternatively, connect both phones to the same Wi-Fi and use Same Wi-Fi.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 
@@ -665,6 +696,18 @@ private fun openFile(context: Context, file: IncomingFile) {
         context.startActivity(intent)
     } catch (e: ActivityNotFoundException) {
         Toast.makeText(context, "No app can open this file type", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun shareLink(context: Context, link: String) {
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, link)
+    }
+    try {
+        context.startActivity(Intent.createChooser(sendIntent, "Share LocalShare link"))
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(context, "No app can share this link", Toast.LENGTH_SHORT).show()
     }
 }
 

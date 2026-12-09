@@ -131,7 +131,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         stop()
     }
 
-    private fun url(ip: String, port: Int, token: String) = "http://$ip:$port/?k=$token"
+    private fun url(ip: String, port: Int, token: String) = "http://$ip:$port/#$token"
 
     private fun deviceName(): String {
         val model = Build.MODEL.orEmpty()
@@ -143,6 +143,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private fun randomToken(): String {
         val chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val rnd = SecureRandom()
-        return (1..12).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+        return (1..8).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
     }
 }
