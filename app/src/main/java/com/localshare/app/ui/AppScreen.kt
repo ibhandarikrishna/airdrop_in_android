@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -70,12 +71,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localshare.app.R
+import com.localshare.app.RemoteConnection
 import com.localshare.app.ShareMode
 import com.localshare.app.ShareStatus
 import com.localshare.app.ShareViewModel
 import com.localshare.app.data.IncomingFile
 import com.localshare.app.data.OutgoingFile
-import com.localshare.app.net.PeerDevice
 import com.localshare.app.net.PeerTransferRequest
 
 @Composable
@@ -84,12 +85,14 @@ fun AppScreen(vm: ShareViewModel) {
     val status by vm.status.collectAsStateWithLifecycle()
     val outgoing by vm.store.outgoing.collectAsStateWithLifecycle()
     val incoming by vm.store.incoming.collectAsStateWithLifecycle()
-    val nearbyPeers by vm.nearbyPeers.collectAsStateWithLifecycle()
-    val isDiscoveringPeers by vm.isDiscoveringPeers.collectAsStateWithLifecycle()
-    val isSendingToPeer by vm.isSendingToPeer.collectAsStateWithLifecycle()
+    val remote by vm.remote.collectAsStateWithLifecycle()
     val pendingPeerRequests by vm.pendingPeerRequests.collectAsStateWithLifecycle()
     val peerMessage by vm.peerMessage.collectAsStateWithLifecycle()
     var selectedTransferTab by rememberSaveable { mutableIntStateOf(0) }
+    val remoteHost = remote?.host
+    LaunchedEffect(remoteHost) {
+        if (remoteHost != null) selectedTransferTab = 1
+    }
 
     // --- permission for the local-only hotspot ---
     val hotspotPermission =
@@ -175,26 +178,24 @@ fun AppScreen(vm: ShareViewModel) {
                 }
             }
 
-            item {
-                ConnectionCard(
-                    status = status,
-                    onStartHotspot = startHotspot,
-                    onStartWifi = { vm.start(ShareMode.WIFI) },
-                    onStop = vm::stop,
-                )
+            // One phone shows a QR (sender), the other scans it (receiver): show only the card for this phone's role.
+            if (remote == null) {
+                item {
+                    ConnectionCard(
+                        status = status,
+                        onStartHotspot = startHotspot,
+                        onStartWifi = { vm.start(ShareMode.WIFI) },
+                        onStop = vm::stop,
+                    )
+                }
             }
 
-            if (status is ShareStatus.Ready) {
+            if (remote != null || (status !is ShareStatus.Ready && status !is ShareStatus.Starting)) {
                 item {
                     PeerConnectionCard(
-                        peers = nearbyPeers,
-                        outgoingCount = outgoing.size,
-                        isDiscovering = isDiscoveringPeers,
-                        isSending = isSendingToPeer,
+                        remote = remote,
                         message = peerMessage,
-                        onDiscover = vm::discoverPeers,
-                        onStopDiscovering = vm::stopDiscoveringPeers,
-                        onSend = vm::sendToPeer,
+                        onDisconnect = vm::disconnectRemote,
                         onScanQr = {
                             GmsBarcodeScanning.getClient(
                                 context,
@@ -449,14 +450,9 @@ private fun ConnectionCard(
 
 @Composable
 private fun PeerConnectionCard(
-    peers: List<PeerDevice>,
-    outgoingCount: Int,
-    isDiscovering: Boolean,
-    isSending: Boolean,
+    remote: RemoteConnection?,
     message: String?,
-    onDiscover: () -> Unit,
-    onStopDiscovering: () -> Unit,
-    onSend: (PeerDevice) -> Unit,
+    onDisconnect: () -> Unit,
     onScanQr: () -> Unit,
     onClearMessage: () -> Unit,
 ) {
@@ -467,53 +463,34 @@ private fun PeerConnectionCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Connect to another Air Share app", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Text(
-                "Both phones need Air Share open and sharing active on the same Wi-Fi. Or start Phone hotspot on either phone, join it from the other phone, then choose Same Wi-Fi there. No browser is needed.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (isDiscovering) {
-                OutlinedButton(
-                    onClick = onStopDiscovering,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("Stop finding devices") }
-            } else {
-                Button(
-                    onClick = onDiscover,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("Find nearby Air Share apps") }
-            }
-            OutlinedButton(
-                onClick = onScanQr,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) { Text("Scan QR from other phone") }
-            if (isDiscovering && peers.isEmpty()) {
+            if (remote != null) {
+                Text("Connected to ${remote.name}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Searching on the local network…",
+                    if (remote.reachable) {
+                        "Files the other phone adds download here automatically. Files you add under Send go to it automatically."
+                    } else {
+                        "Trying to reach ${remote.host}… Make sure both phones are on the same Wi-Fi or hotspot."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            peers.forEach { peer ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(peer.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Text(peer.host, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Button(
-                        onClick = { onSend(peer) },
-                        enabled = outgoingCount > 0 && !isSending,
-                        shape = RoundedCornerShape(12.dp),
-                    ) { Text(if (isSending) "Sending…" else "Send") }
-                }
+                OutlinedButton(
+                    onClick = onDisconnect,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("Disconnect") }
+            } else {
+                Text("Receive from another phone", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "On the sending phone, tap Phone hotspot or Same Wi-Fi to show a QR code. Then scan it here. Files sync both ways automatically, like the browser page.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("Scan QR from other phone") }
             }
             if (message != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -525,13 +502,6 @@ private fun PeerConnectionCard(
                     )
                     TextButton(onClick = onClearMessage) { Text("Dismiss") }
                 }
-            }
-            if (isDiscovering && peers.isNotEmpty() && outgoingCount == 0) {
-                Text(
-                    "Add files or a folder before sending.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
             }
         }
     }

@@ -367,7 +367,7 @@ class LocalHttpServer(
         }
         val name = req.query["name"] ?: "file"
         val mime = req.headers["content-type"]?.substringBefore(';')?.trim()
-        val saved = store.saveIncoming(name, mime, length, input)
+        val saved = store.saveIncoming(name, mime, length, input, req.query["folder"].orEmpty())
         sendJson(out, 200, JSONObject().put("ok", true).put("name", saved.name))
     }
 

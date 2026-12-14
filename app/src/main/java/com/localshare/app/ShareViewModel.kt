@@ -9,10 +9,10 @@ import com.localshare.app.data.TransferStore
 import com.localshare.app.net.HotspotController
 import com.localshare.app.net.LocalHttpServer
 import com.localshare.app.net.NetworkUtils
-import com.localshare.app.net.PeerClient
 import com.localshare.app.net.PeerDevice
 import com.localshare.app.net.PeerDiscovery
 import com.localshare.app.net.PeerTransferRequest
+import com.localshare.app.net.RemoteClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -21,12 +21,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.security.SecureRandom
 
 enum class ShareMode { HOTSPOT, WIFI }
+
+/** Another phone this app connected to by scanning its QR code. */
+data class RemoteConnection(val name: String, val host: String, val reachable: Boolean)
+
+private const val SYNC_INTERVAL_MS = 2_000L
+private const val MAX_ATTEMPTS = 3
 
 sealed interface ShareStatus {
     data object Idle : ShareStatus
@@ -57,8 +64,9 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private val _isDiscoveringPeers = MutableStateFlow(false)
     val isDiscoveringPeers: StateFlow<Boolean> = _isDiscoveringPeers.asStateFlow()
 
-    private val _isSendingToPeer = MutableStateFlow(false)
-    val isSendingToPeer: StateFlow<Boolean> = _isSendingToPeer.asStateFlow()
+    private val _remote = MutableStateFlow<RemoteConnection?>(null)
+    /** The other phone this app scanned and is syncing with (browser-style), or null. */
+    val remote: StateFlow<RemoteConnection?> = _remote.asStateFlow()
 
     private val _pendingPeerRequests = MutableStateFlow<List<PeerTransferRequest>>(emptyList())
     val pendingPeerRequests: StateFlow<List<PeerTransferRequest>> = _pendingPeerRequests.asStateFlow()
@@ -69,6 +77,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private var server: LocalHttpServer? = null
     private var hotspot: HotspotController? = null
     private var peerDiscovery: PeerDiscovery? = null
+    private var remoteJob: Job? = null
     private var pendingRequestsJob: Job? = null
 
     fun start(mode: ShareMode) {
@@ -145,7 +154,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         server = null
         _nearbyPeers.value = emptyList()
         _isDiscoveringPeers.value = false
-        _isSendingToPeer.value = false
         _pendingPeerRequests.value = emptyList()
         _peerMessage.value = null
         _status.value = ShareStatus.Idle
@@ -170,47 +178,86 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Handles the QR shown by another Air Share phone: http://ip:port/#token */
     fun connectFromQr(raw: String) {
-        val uri = runCatching { Uri.parse(raw.trim()) }.getOrNull()
+        val text = raw.trim()
+        if (text.startsWith("WIFI:", ignoreCase = true)) {
+            _peerMessage.value = "That's the hotspot Wi-Fi code. Join it with your Camera app or Wi-Fi settings, then scan the second QR code here."
+            return
+        }
+        val uri = runCatching { Uri.parse(text) }.getOrNull()
         val host = uri?.host
         val token = uri?.fragment
         if (uri == null || uri.scheme != "http" || host.isNullOrBlank() || token.isNullOrBlank() || uri.port <= 0) {
             _peerMessage.value = "That QR code isn't an Air Share code. Scan the QR on the other phone's Air Share screen."
             return
         }
-        val peer = PeerDevice(name = host, host = host, port = uri.port, token = token)
-        _nearbyPeers.update { list -> list.filterNot { it.host == host && it.port == peer.port } + peer }
-        _peerMessage.value = "Connected to $host. Add files and tap Send."
+        connectTo(PeerDevice(name = host, host = host, port = uri.port, token = token))
+    }
+
+    /**
+     * Works like the browser page: keeps the other phone's shared list in sync, downloads every new
+     * file it adds, and uploads every file added here under Send. Each file transfers once.
+     */
+    fun connectTo(peer: PeerDevice) {
+        disconnectRemote()
+        _peerMessage.value = null
+        _remote.value = RemoteConnection(peer.name, peer.host, reachable = false)
+        remoteJob = viewModelScope.launch(Dispatchers.IO) {
+            val client = RemoteClient(getApplication(), store, peer)
+            val downloaded = mutableSetOf<String>()
+            val uploaded = mutableSetOf<String>()
+            val failures = mutableMapOf<String, Int>()
+            while (isActive) {
+                try {
+                    val info = client.info()
+                    _remote.update { it?.copy(name = info.device, reachable = true) }
+                    for (file in info.files) {
+                        val key = "dl:${file.id}"
+                        if (file.id in downloaded || (failures[key] ?: 0) >= MAX_ATTEMPTS) continue
+                        try {
+                            client.download(file)
+                            downloaded += file.id
+                        } catch (e: RemoteClient.SessionEndedException) {
+                            throw e
+                        } catch (e: IOException) {
+                            failures[key] = (failures[key] ?: 0) + 1
+                        }
+                    }
+                    for (file in store.outgoing.value) {
+                        val key = "up:${file.id}"
+                        if (file.id in uploaded || (failures[key] ?: 0) >= MAX_ATTEMPTS) continue
+                        try {
+                            client.upload(file)
+                            uploaded += file.id
+                        } catch (e: RemoteClient.SessionEndedException) {
+                            throw e
+                        } catch (e: IOException) {
+                            failures[key] = (failures[key] ?: 0) + 1
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RemoteClient.SessionEndedException) {
+                    _remote.value = null
+                    _peerMessage.value = "The other phone stopped sharing. Scan its new QR code to reconnect."
+                    break
+                } catch (e: Exception) {
+                    _remote.update { it?.copy(reachable = false) }
+                }
+                delay(SYNC_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun disconnectRemote() {
+        remoteJob?.cancel()
+        remoteJob = null
+        _remote.value = null
     }
 
     fun stopDiscoveringPeers() {
         peerDiscovery?.stopDiscovery()
         _isDiscoveringPeers.value = false
         _nearbyPeers.value = emptyList()
-    }
-
-    fun sendToPeer(peer: PeerDevice) {
-        if (_isSendingToPeer.value) return
-        val files = store.outgoing.value
-        if (files.isEmpty()) {
-            _peerMessage.value = "Add files or a folder before sending."
-            return
-        }
-        _isSendingToPeer.value = true
-        _peerMessage.value = "Waiting for ${peer.name} to approve ${files.size} file(s)…"
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    PeerClient(getApplication()).sendFiles(peer, deviceName(), files)
-                }
-                _peerMessage.value = "Sent ${files.size} file(s) to ${peer.name}."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _peerMessage.value = e.message ?: "Could not send files to ${peer.name}."
-            } finally {
-                _isSendingToPeer.value = false
-            }
-        }
     }
 
     fun decidePeerRequest(requestId: String, accepted: Boolean) {
@@ -258,6 +305,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        disconnectRemote()
         stop()
     }
 
