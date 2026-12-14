@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -165,6 +166,20 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                 _peerMessage.value = "Nearby discovery failed (code $code)."
             },
         )
+    }
+
+    /** Handles the QR shown by another Air Share phone: http://ip:port/#token */
+    fun connectFromQr(raw: String) {
+        val uri = runCatching { Uri.parse(raw.trim()) }.getOrNull()
+        val host = uri?.host
+        val token = uri?.fragment
+        if (uri == null || uri.scheme != "http" || host.isNullOrBlank() || token.isNullOrBlank() || uri.port <= 0) {
+            _peerMessage.value = "That QR code isn't an Air Share code. Scan the QR on the other phone's Air Share screen."
+            return
+        }
+        val peer = PeerDevice(name = host, host = host, port = uri.port, token = token)
+        _nearbyPeers.update { list -> list.filterNot { it.host == host && it.port == peer.port } + peer }
+        _peerMessage.value = "Connected to $host. Add files and tap Send."
     }
 
     fun stopDiscoveringPeers() {

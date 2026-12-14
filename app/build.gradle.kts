@@ -50,4 +50,7 @@ dependencies {
 
     // QR code generation only (pure Java, works fully offline).
     implementation("com.google.zxing:core:3.5.3")
+
+    // QR scanning via Google Play services (no camera permission needed).
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }

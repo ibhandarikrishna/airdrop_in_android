@@ -10,6 +10,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.text.format.Formatter
 import android.widget.Toast
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -192,6 +195,18 @@ fun AppScreen(vm: ShareViewModel) {
                         onDiscover = vm::discoverPeers,
                         onStopDiscovering = vm::stopDiscoveringPeers,
                         onSend = vm::sendToPeer,
+                        onScanQr = {
+                            GmsBarcodeScanning.getClient(
+                                context,
+                                GmsBarcodeScannerOptions.Builder()
+                                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                                    .build(),
+                            ).startScan()
+                                .addOnSuccessListener { code -> code.rawValue?.let(vm::connectFromQr) }
+                                .addOnFailureListener {
+                                    Toast.makeText(context, "Could not open the QR scanner.", Toast.LENGTH_LONG).show()
+                                }
+                        },
                         onClearMessage = vm::clearPeerMessage,
                     )
                 }
@@ -442,6 +457,7 @@ private fun PeerConnectionCard(
     onDiscover: () -> Unit,
     onStopDiscovering: () -> Unit,
     onSend: (PeerDevice) -> Unit,
+    onScanQr: () -> Unit,
     onClearMessage: () -> Unit,
 ) {
     Card(
@@ -470,6 +486,11 @@ private fun PeerConnectionCard(
                     shape = RoundedCornerShape(14.dp),
                 ) { Text("Find nearby Air Share apps") }
             }
+            OutlinedButton(
+                onClick = onScanQr,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) { Text("Scan QR from other phone") }
             if (isDiscovering && peers.isEmpty()) {
                 Text(
                     "Searching on the local network…",
