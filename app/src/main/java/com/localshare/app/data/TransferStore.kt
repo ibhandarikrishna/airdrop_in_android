@@ -115,24 +115,34 @@ class TransferStore(context: Context) {
     fun findOutgoing(id: String): OutgoingFile? = _outgoing.value.firstOrNull { it.id == id }
 
     private fun describe(uri: Uri, folderPath: String = ""): OutgoingFile? = runCatching {
-        var name: String? = null
         var size = -1L
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-            ?.use { c ->
-                if (c.moveToFirst()) {
-                    val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val si = c.getColumnIndex(OpenableColumns.SIZE)
-                    if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni)
-                    if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+        var queriedName: String? = null
+        try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) {
+                        val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val si = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (ni >= 0 && !c.isNull(ni)) queriedName = c.getString(ni)
+                        if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+                    }
                 }
-            }
-        val finalName = name ?: uri.lastPathSegment ?: "file"
+        } catch (_: Exception) {
+        }
+        val mimeType: String? = resolver.getType(uri)
+        val displayName: String? = queriedName
+        var finalName: String = if (!displayName.isNullOrBlank()) displayName else (uri.lastPathSegment ?: "file")
+        // Photo picker can return a bare numeric ID with no extension; derive one from the MIME type.
+        if (!finalName.contains('.')) {
+            val ext: String? = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            if (ext != null) finalName = "$finalName.$ext"
+        }
         OutgoingFile(
             id = ids.getAndIncrement().toString(),
             uri = uri,
             name = finalName,
             size = size,
-            mime = resolver.getType(uri) ?: guessMime(finalName),
+            mime = mimeType ?: guessMime(finalName),
             folderPath = folderPath,
         )
     }.getOrNull()

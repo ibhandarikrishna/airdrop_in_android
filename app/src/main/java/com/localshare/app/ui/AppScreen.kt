@@ -11,7 +11,6 @@ import android.os.Build
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
@@ -108,10 +107,6 @@ fun AppScreen(vm: ShareViewModel) {
     }
 
     // --- pickers for files to send ---
-    val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia()
-    ) { uris -> vm.store.addOutgoing(uris) }
-
     val docPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -238,9 +233,8 @@ fun AppScreen(vm: ShareViewModel) {
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = {
-                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                                    },
+                                    // Document picker returns the untouched original file (name, EXIF, no transcoding).
+                                    onClick = { docPicker.launch(arrayOf("image/*", "video/*", "audio/*")) },
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                 ) { Text("Add photos") }
