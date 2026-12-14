@@ -187,28 +187,30 @@ class TransferStore(context: Context) {
         }
 
         try {
+            var written = 0L
             val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("Cannot open output")
             out.use { os ->
                 val buf = ByteArray(64 * 1024)
                 var remaining = length
-                var done = 0L
                 var lastReport = 0L
                 while (remaining != 0L) {
                     val requested = if (remaining > 0) minOf(buf.size.toLong(), remaining).toInt() else buf.size
                     val n = source.read(buf, 0, requested)
-                    if (n < 0 && remaining > 0) throw EOFException("Connection closed after $done of $length bytes")
+                    if (n < 0 && remaining > 0) throw EOFException("Connection closed after $written of $length bytes")
                     if (n < 0) break
                     os.write(buf, 0, n)
                     if (remaining > 0) remaining -= n
-                    done += n
-                    if (done - lastReport >= 512 * 1024) {
-                        lastReport = done
-                        updateIncoming(id) { it.copy(received = done) }
+                    written += n
+                    if (written - lastReport >= 512 * 1024) {
+                        lastReport = written
+                        val progress = written
+                        updateIncoming(id) { it.copy(received = progress) }
                     }
                 }
             }
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-            updateIncoming(id) { it.copy(total = done, received = done, done = true, uri = uri) }
+            val finalSize = written
+            updateIncoming(id) { it.copy(total = finalSize, received = finalSize, done = true, uri = uri) }
             return _incoming.value.first { it.id == id }
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
