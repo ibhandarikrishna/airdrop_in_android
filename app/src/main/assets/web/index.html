@@ -4,172 +4,196 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <title>Air Share</title>
 <style>
+  /*
+   * iOS-style grouped layout. Contrast (WCAG):
+   *  tint #0066CC on #FFF 5.57 · dark tint #409CFF on #1C1C1E 6.01
+   *  white on fill #0066CC 5.57 · dark fill #0A6CDB 5.02
+   *  secondary #6C6C70 on #F2F2F7 4.69 · dark #98989F on #1C1C1E 5.94
+   */
   :root {
-    --bg: #f3f3f9; --card: #fff; --surface: #f3f3f9; --text: #000;
-    --muted: rgba(60, 60, 67, .78); --line: rgba(60, 60, 67, .22);
-    --accent: #5856d6; --accent-soft: rgba(88, 86, 214, .12); --accent-ink: #fff;
-    --signal: var(--accent); --gradient: linear-gradient(160deg, #6663d6, #5856d6);
-    --glow: rgba(88, 86, 214, .25); --ok: #1f7a35; --bad: #d70015;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 6px 18px rgba(40, 40, 100, .06);
+    --bg: #f2f2f7; --cell: #fff; --label: #000; --secondary: #6c6c70;
+    --tint: #0066cc; --fill: #0066cc; --on-fill: #fff; --tinted: #e5f0fb;
+    --gray: #e3e3e8; --thumb: #fff; --sep: #c6c6c8;
+    --ok: #1f7a35; --bad: #d70015;
+    --thumb-shadow: 0 1px 3px rgba(0, 0, 0, .12), 0 1px 1px rgba(0, 0, 0, .04);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #000; --card: #1c1c1e; --surface: #2c2c2e; --text: #fff;
-      --muted: rgba(235, 235, 245, .64); --line: rgba(84, 84, 88, .55);
-      --accent: #7d7aff; --accent-soft: rgba(125, 122, 255, .2); --accent-ink: #fff;
-      --signal: var(--accent); --gradient: linear-gradient(160deg, #6663e6, #5e5ce6);
-      --glow: rgba(94, 92, 230, .35); --ok: #30d158; --bad: #ff453a;
-      --shadow: none;
+      --bg: #000; --cell: #1c1c1e; --label: #fff; --secondary: #98989f;
+      --tint: #409cff; --fill: #0a6cdb; --on-fill: #fff; --tinted: #0b2a4f;
+      --gray: #2c2c2e; --thumb: #636366; --sep: #38383a;
+      --ok: #30d158; --bad: #ff6961;
+      --thumb-shadow: none;
     }
   }
-  * { box-sizing: border-box; }
-  :root { color-scheme: light dark; }
+  @media (prefers-contrast: more) {
+    :root { --secondary: var(--label); --sep: #8e8e93; }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
-    min-height: 100vh; margin: 0; background: var(--bg); color: var(--text);
-    font: 400 17px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Roboto, system-ui, sans-serif;
-    letter-spacing: -.01em; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
-    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    min-height: 100vh; margin: 0; background: var(--bg); color: var(--label);
+    font: 400 17px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
-  header { max-width: 600px; margin: 0 auto; padding: 28px 20px 8px; }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .brand-mark {
-    width: 48px; height: 48px; flex: none; border-radius: 16px; overflow: hidden;
-  }
-  .brand-mark svg { display: block; width: 100%; height: 100%; }
-  .eyebrow {
-    margin: 0 0 2px; color: var(--accent); font-size: 12px; font-weight: 700;
-    letter-spacing: .1em; line-height: 1.3;
-  }
-  h1 { margin: 0; font-size: clamp(32px, 8vw, 38px); line-height: 1.12; letter-spacing: -.035em; font-weight: 800; }
-  h2 { margin: 0 0 12px; font-size: 20px; line-height: 1.25; letter-spacing: -.02em; }
-  .tagline { margin: 18px 0 12px; color: var(--muted); font-size: 17px; }
+  header, main { max-width: 640px; margin: 0 auto; padding: 0 16px; }
+  header { padding-top: 20px; }
+  main { padding-bottom: 40px; }
+
+  /* Large title (iOS: 34pt bold) */
+  h1 { margin: 0 4px; font-size: 34px; line-height: 41px; font-weight: 700; letter-spacing: .01em; }
+  .tagline { margin: 6px 4px 12px; color: var(--secondary); }
   .status-line {
-    display: inline-flex; min-height: 32px; align-items: center; gap: 8px; padding: 5px 11px;
-    border: 1px solid var(--line); border-radius: 999px; background: var(--card);
-    color: var(--muted); font-size: 14px;
+    display: inline-flex; min-height: 32px; align-items: center; gap: 8px; margin-left: 4px;
+    padding: 6px 12px; border-radius: 999px; background: var(--cell); font-size: 15px;
   }
-  .status-line::before { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); content: ""; }
-  .status-line.connected::before { background: var(--ok); }
+  .status-line::before {
+    width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--secondary); content: "";
+  }
+  .status-line.connected::before { background: var(--ok); animation: pulse 2.4s ease-in-out infinite; }
   .status-line.error::before { background: var(--bad); }
-  main { max-width: 600px; margin: 0 auto; padding: 0 16px 32px; }
-  .card {
-    margin: 16px 0; padding: 20px; border: 1px solid var(--line); border-radius: 16px;
-    background: var(--card); box-shadow: var(--shadow);
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+  /* Inset grouped sections */
+  .section { margin-top: 26px; }
+  .group-header {
+    margin: 0 16px 7px; color: var(--secondary); font-size: 13px; line-height: 18px;
+    font-weight: 400; text-transform: uppercase; letter-spacing: .02em;
   }
+  .group { overflow: hidden; border-radius: 12px; background: var(--cell); }
+  .group-body { padding: 16px; }
+  .footer { margin: 8px 16px 0; color: var(--secondary); font-size: 13px; line-height: 18px; }
+  .footer b { color: var(--label); font-weight: 600; }
+  .muted { color: var(--secondary); font-size: 15px; }
+
+  /* Segmented control */
   .tabs {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;
-    margin: 16px 0; padding: 4px; border-radius: 16px; background: var(--surface);
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 24px; padding: 2px; border-radius: 10px; background: var(--gray);
   }
   .tab {
-    min-height: 48px; border: 0; border-radius: 12px; padding: 8px 12px;
-    background: transparent; color: var(--muted); cursor: pointer;
-    font: inherit; font-size: 15px; font-weight: 600;
+    min-height: 44px; border: 0; border-radius: 8px; padding: 6px 12px;
+    background: transparent; color: var(--label); cursor: pointer;
+    font: inherit; font-size: 15px; font-weight: 500;
+    transition: background-color .2s ease, box-shadow .2s ease;
   }
-  .tab[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
-  .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .muted { color: var(--muted); font-size: 15px; }
+  .tab[aria-selected="true"] { background: var(--thumb); box-shadow: var(--thumb-shadow); font-weight: 600; }
+  .tab:focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+
+  /* Buttons: filled for the main action, tinted for the rest */
   .btn {
     display: flex; min-height: 50px; align-items: center; justify-content: center; text-align: center;
-    text-decoration: none; cursor: pointer; border: 0; border-radius: 16px;
-    padding: 12px 16px; background: var(--surface); color: var(--text);
+    text-decoration: none; cursor: pointer; border: 0; border-radius: 12px;
+    padding: 12px 16px; background: var(--tinted); color: var(--tint);
     font: inherit; font-size: 17px; font-weight: 600; line-height: 1.25;
-    transition: background-color .15s ease, border-color .15s ease, transform .15s ease;
+    transition: opacity .15s ease, transform .15s ease;
   }
-  .btn:hover { background: var(--accent-soft); }
-  .btn:active { transform: scale(.97); }
-  .btn:focus-within, a.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .btn:active { opacity: .7; transform: scale(.98); }
+  .btn.primary { background: var(--fill); color: var(--on-fill); }
+  .btn.big { width: 100%; }
+  .btn.small { min-height: 44px; padding: 8px 14px; border-radius: 999px; font-size: 15px; }
+  .btn:focus-within, a.btn:focus-visible, button.btn:focus-visible { outline: 2px solid var(--tint); outline-offset: 3px; }
   .file-input {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
     overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap;
   }
   .file-choice { position: relative; }
-  .file-choice + .file-choice { margin-top: 8px; }
-  .btn.primary { background: var(--gradient); color: var(--accent-ink); box-shadow: 0 6px 16px var(--glow); }
-  .btn.primary:hover { filter: brightness(.96); }
-  .btn.big { width: 100%; min-height: 52px; }
-  .btn.small { min-height: 44px; padding: 8px 12px; font-size: 14px; }
-  .list { list-style: none; margin: 16px 0 0; padding: 0; }
-  .row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .file-choice + .file-choice { margin-top: 10px; }
+
+  /* Lists with inset separators */
+  .list { list-style: none; margin: 0; padding: 0; }
+  #uploads:not(:empty) { border-top: .5px solid var(--sep); }
+  .row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 16px; }
+  .row + .row::before {
+    position: absolute; top: 0; right: 0; left: 68px; border-top: .5px solid var(--sep); content: "";
+  }
+  #uploads .row + .row::before { left: 16px; }
   .thumb {
-    display: flex; width: 48px; height: 48px; align-items: center; justify-content: center;
-    flex: none; border-radius: 12px; background: var(--accent-soft); object-fit: cover;
+    display: flex; width: 40px; height: 40px; align-items: center; justify-content: center;
+    flex: none; border-radius: 9px; background: var(--tinted); object-fit: cover;
   }
-  .icon { color: var(--signal); font-size: 22px; }
+  .icon { font-size: 20px; }
   .info { flex: 1; min-width: 0; }
-  .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .info .muted { font-size: 13px; line-height: 18px; }
+  .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .actions { display: flex; gap: 8px; flex: none; }
-  progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--signal); }
-  .ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
-  .hint { margin: 14px 0 0; color: var(--muted); font-size: 14px; }
-  .empty-state { margin: 0; padding: 14px; border: 1px dashed var(--line); border-radius: 16px; background: var(--surface); }
-  .alert { border-color: var(--bad); background: var(--card); }
-  .tabs[hidden] { display: none; }
-  .code-form { display: grid; gap: 10px; }
-  .code-input {
-    width: 100%; min-height: 50px; border: 1px solid var(--line); border-radius: 12px;
-    padding: 12px; background: var(--surface); color: var(--text); font: inherit;
+  progress {
+    width: 100%; height: 4px; margin: 6px 0 2px; border: 0; border-radius: 2px;
+    background: var(--gray); accent-color: var(--tint); -webkit-appearance: none; appearance: none;
   }
-  .code-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  @media (max-width: 380px) {
-    .card { padding: 16px; border-radius: 20px; }
+  progress::-webkit-progress-bar { border-radius: 2px; background: var(--gray); }
+  progress::-webkit-progress-value { border-radius: 2px; background: var(--tint); }
+  progress::-moz-progress-bar { border-radius: 2px; background: var(--tint); }
+  .ok { color: var(--ok); font-size: 13px; font-weight: 600; }
+  .bad { color: var(--bad); font-size: 13px; font-weight: 600; }
+  .empty-state { margin: 0; padding: 22px 16px; text-align: center; color: var(--secondary); font-size: 17px; }
+
+  /* Alert row */
+  .alert-row { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; }
+  .alert-mark {
+    display: flex; width: 24px; height: 24px; flex: none; align-items: center; justify-content: center;
+    border-radius: 50%; background: var(--bad); color: var(--cell); font-weight: 700; font-size: 15px;
+  }
+
+  /* Code entry */
+  .code-form { display: grid; gap: 12px; }
+  .code-form label { color: var(--secondary); font-size: 13px; }
+  .code-input {
+    width: 100%; min-height: 54px; border: 0; border-radius: 12px; padding: 12px;
+    background: var(--bg); color: var(--label); text-align: center; text-transform: uppercase;
+    font: 600 24px/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .25em;
+  }
+  .code-input::placeholder { color: var(--secondary); letter-spacing: .25em; }
+  .code-input:focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+  #code-error { margin: 12px 0 0; }
+
+  @media (max-width: 340px) {
     .row { flex-wrap: wrap; }
     .actions { width: 100%; justify-content: flex-end; }
   }
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
-  }
-  @media (prefers-contrast: more) {
-    :root { --muted: var(--text); --line: #64646c; }
-  }
-  @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
-    :root { --line: #b0b0b8; }
+    *, *::before, *::after {
+      animation: none !important; transition-duration: .01ms !important; scroll-behavior: auto !important;
+    }
   }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand">
-    <div class="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="air-share-gradient" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stop-color="#343777"/>
-            <stop offset="1" stop-color="#0B766E"/>
-          </linearGradient>
-        </defs>
-        <rect width="64" height="64" rx="20" fill="url(#air-share-gradient)"/>
-        <path d="M32 25 22 39M32 25 42 39" fill="none" stroke="#E9FFF8" stroke-width="5" stroke-linecap="round"/>
-        <circle cx="32" cy="20" r="7" fill="#A4F5DE"/>
-        <circle cx="21" cy="43" r="7" fill="#F8FBFF"/>
-        <circle cx="43" cy="43" r="7" fill="#F8FBFF"/>
-      </svg>
-    </div>
-    <div>
-      <p class="eyebrow">LOCAL · PRIVATE · DIRECT</p>
-      <h1>Air Share</h1>
-    </div>
-  </div>
-  <p class="tagline">Move photos and files directly between your devices.</p>
+  <h1>Air Share</h1>
+  <p class="tagline">Send photos and files to devices next to you. No internet needed.</p>
   <div id="device" class="status-line" role="status" aria-live="polite">Connecting…</div>
 </header>
 <main>
-  <section class="card alert" id="bad" role="alert" hidden>
-    <b>This link has expired.</b><br>
-    <span class="muted">Scan the QR code on the Android phone again.</span>
+  <section class="section" id="bad" role="alert" hidden>
+    <div class="group">
+      <div class="alert-row">
+        <span class="alert-mark" aria-hidden="true">!</span>
+        <div><b>This link has expired.</b><br>
+          <span class="muted">Scan the QR code on the Android phone again.</span></div>
+      </div>
+    </div>
   </section>
 
-  <section class="card" id="code-gate" hidden>
-    <h2>Enter Air Share code</h2>
-    <p class="muted">Enter the 8-character code shown on the Android phone. Uppercase or lowercase is fine.</p>
-    <form id="code-form" class="code-form">
-      <label for="access-code">Access code</label>
-      <input id="access-code" class="code-input" type="text" minlength="8" maxlength="8"
-        pattern="[A-Za-z0-9]{8}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
-      <button class="btn primary big" type="submit">Connect</button>
-    </form>
-    <p id="code-error" class="bad" role="alert" hidden></p>
+  <section class="section" id="code-gate" hidden>
+    <h2 class="group-header">Enter Air Share code</h2>
+    <div class="group group-body">
+      <form id="code-form" class="code-form">
+        <label for="access-code">Access code</label>
+        <input id="access-code" class="code-input" type="text" minlength="10" maxlength="10"
+          pattern="[A-Za-z0-9]{10}" autocomplete="off" autocapitalize="characters" spellcheck="false"
+          placeholder="••••••••••" aria-describedby="code-help" required>
+        <button class="btn primary big" type="submit">Connect</button>
+      </form>
+      <p id="code-error" class="bad" role="alert" hidden></p>
+    </div>
+    <p id="code-help" class="footer">Enter the 10-character code shown on the Android phone. Uppercase or lowercase is fine.</p>
   </section>
 
   <div id="transfer-tabs" class="tabs" role="tablist" aria-label="Transfer direction" hidden>
@@ -177,25 +201,32 @@
     <button id="tab-receive" class="tab" type="button" role="tab" aria-selected="false" aria-controls="receive-panel" tabindex="-1">Receive</button>
   </div>
 
-  <section id="send-panel" class="card" role="tabpanel" aria-labelledby="tab-send" tabindex="0" hidden>
-    <h2>Send to Android</h2>
-    <label class="btn primary big file-choice">
-      <span id="media-picker-label">Choose photos or videos</span>
-      <input id="media-picker" class="file-input" type="file" accept="image/*,video/*" multiple>
-    </label>
-    <label id="file-picker-choice" class="btn big file-choice">
-      Browse originals or other files
-      <input id="file-picker" class="file-input" type="file" multiple>
-    </label>
-    <p id="media-picker-hint" class="hint">On Android, if a photo or video arrives smaller than expected, use the file browser above and select the original file.</p>
-    <ul id="uploads" class="list"></ul>
+  <section id="send-panel" class="section" role="tabpanel" aria-labelledby="tab-send" tabindex="0" hidden>
+    <h2 class="group-header">Send to Android</h2>
+    <div class="group">
+      <div class="group-body">
+        <label class="btn primary big file-choice">
+          <span id="media-picker-label">Choose photos or videos</span>
+          <input id="media-picker" class="file-input" type="file" accept="image/*,video/*" multiple>
+        </label>
+        <label id="file-picker-choice" class="btn big file-choice">
+          Browse originals or other files
+          <input id="file-picker" class="file-input" type="file" multiple>
+        </label>
+      </div>
+      <ul id="uploads" class="list"></ul>
+    </div>
+    <p id="media-picker-hint" class="footer">On Android, if a photo or video arrives smaller than expected, use the file browser above and select the original file.</p>
   </section>
 
-  <section id="receive-panel" class="card" role="tabpanel" aria-labelledby="tab-receive" tabindex="0" hidden>
-    <h2>Get from Android</h2>
-    <p id="empty" class="muted empty-state">Nothing shared yet. Add files in the other phone’s app and they’ll appear here.</p>
-    <ul id="files" class="list"></ul>
-    <p class="hint">
+  <section id="receive-panel" class="section" role="tabpanel" aria-labelledby="tab-receive" tabindex="0" hidden>
+    <h2 class="group-header">Get from Android</h2>
+    <div class="group">
+      <p id="empty" class="empty-state">No files yet</p>
+      <ul id="files" class="list"></ul>
+    </div>
+    <p class="footer">
+      Add files in the Air Share app on the Android phone and they appear here.
       iPhone: <b>Save</b> puts the file in <b>Files › Downloads</b>.
       To add a photo to the Photos app, tap <b>View</b>, then press and hold the picture and choose <b>Save to Photos</b>.
     </p>
@@ -245,7 +276,7 @@
   function setDeviceStatus(text, state) {
     var status = $("device");
     status.textContent = text;
-    status.className = "status-line" + (state === "error" ? " error" : "");
+    status.className = "status-line" + (state === "error" ? " error" : state === "connected" ? " connected" : "");
   }
   function q(extra) { return "?k=" + encodeURIComponent(k) + (extra || ""); }
   function el(tag, cls, text) {
@@ -275,6 +306,8 @@
     fetch("/api/info" + q(), { cache: "no-store" })
       .then(function (r) {
         if (r.status === 403) {
+          // Wrong or expired code: stop polling so an old tab doesn't trip the phone's lockout.
+          if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
           if (!$("code-gate").hidden) {
             $("code-error").textContent = "That code didn't work. Check it on the Android phone and try again.";
             $("code-error").hidden = false;
@@ -289,8 +322,11 @@
       .then(function (d) {
         if (!d) return;
         $("code-gate").hidden = true;
-        $("transfer-tabs").hidden = false;
-        $("send-panel").hidden = false;
+        if ($("transfer-tabs").hidden) {
+          // First successful connect: show the tabs once. Later polls must not undo the user's tab choice.
+          $("transfer-tabs").hidden = false;
+          selectTransferTab(0, false);
+        }
         $("bad").hidden = true;
         setDeviceStatus("Connected to " + d.device, "connected");
         var sig = JSON.stringify(d.files);

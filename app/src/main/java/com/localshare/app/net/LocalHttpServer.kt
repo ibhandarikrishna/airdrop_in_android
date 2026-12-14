@@ -12,13 +12,17 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.concurrent.thread
@@ -28,8 +32,8 @@ import kotlin.concurrent.thread
  *   GET  /                 -> the web page the iPhone/Mac opens in Safari (bundled in assets)
  *   GET  /api/info?k=      -> device name + list of files shared from Android
  *   GET  /dl/{id}?k=       -> download one file   (&inline=1 to view in browser)
- *   POST /up?k=&name=      -> raw file body upload (iPhone -> Android)
- * API calls must carry the random session token `k` from the QR code or local service discovery.
+ *   POST /up?k=&name=&folder= -> raw file body upload (iPhone/Mac/other phone -> this phone)
+ * API calls must carry the random session token `k` from the QR code or the typed access code.
  * One request per connection (Connection: close) keeps it simple and robust.
  */
 class LocalHttpServer(
@@ -40,6 +44,10 @@ class LocalHttpServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private val pool: ExecutorService = Executors.newCachedThreadPool()
+    private val activeConnections = AtomicInteger(0)
+    private data class Attempts(val count: Int, val since: Long)
+    private val failedAttempts = ConcurrentHashMap<String, Attempts>()
+    private val tokenBytes = token.uppercase().toByteArray(Charsets.UTF_8)
     @Volatile private var running = false
     private val peerRequests = ConcurrentHashMap<String, PeerTransferRequest>()
     private val peerDecisions = ConcurrentHashMap<String, String>()
@@ -70,7 +78,25 @@ class LocalHttpServer(
                 } catch (e: IOException) {
                     break
                 }
-                pool.execute { handle(socket) }
+                val remote = socket.inetAddress
+                // Only phones/computers on the same local network or hotspot may connect, never mobile data/VPN peers.
+                if (!isLocalAddress(remote) || isLockedOut(remote) || activeConnections.get() >= MAX_CONNECTIONS) {
+                    runCatching { socket.close() }
+                    continue
+                }
+                activeConnections.incrementAndGet()
+                try {
+                    pool.execute {
+                        try {
+                            handle(socket)
+                        } finally {
+                            activeConnections.decrementAndGet()
+                        }
+                    }
+                } catch (e: Exception) {
+                    activeConnections.decrementAndGet()
+                    runCatching { socket.close() }
+                }
             }
         }
     }
@@ -105,22 +131,24 @@ class LocalHttpServer(
                 val input = BufferedInputStream(s.getInputStream(), 64 * 1024)
                 val out = BufferedOutputStream(s.getOutputStream(), 64 * 1024)
                 val req = readRequest(input) ?: return
-                route(req, input, out)
+                route(req, s.inetAddress, input, out)
                 out.flush()
             } catch (e: Exception) {
-                Log.w(TAG, "Request failed: ${e.message}")
+                Log.w(TAG, "Request failed: ${e.javaClass.simpleName}")
             }
         }
     }
 
-    private fun route(req: Request, input: InputStream, out: OutputStream) {
+    private fun route(req: Request, remote: InetAddress, input: InputStream, out: OutputStream) {
         when {
+            !isAllowedHost(req.headers["host"]) -> sendText(out, 421, "Open the address from the QR code")
+
             req.method == "GET" && (req.path == "/" || req.path == "/index.html") ->
                 sendBytes(out, 200, "text/html; charset=utf-8", indexHtml)
 
             req.path == "/favicon.ico" -> sendText(out, 404, "Not found")
 
-            req.query["k"]?.equals(token, ignoreCase = true) != true ->
+            !checkToken(req.query["k"], remote) ->
                 sendJson(out, 403, JSONObject().put("error", "bad_token"))
 
             req.method == "GET" && req.path == "/api/info" -> sendJson(out, 200, info())
@@ -129,8 +157,7 @@ class LocalHttpServer(
 
             req.method == "POST" && req.path == "/peer/requests" -> receivePeerRequest(req, input, out)
 
-            req.method == "POST" && req.path.matches(Regex("""/peer/requests/[^/]+/decision""")) ->
-                decidePeerRequest(req, input, out)
+            // Approving a push is only possible from this phone's screen (decidePeerRequest), never over HTTP.
 
             req.method == "GET" && req.path.matches(Regex("""/peer/requests/[^/]+/status""")) ->
                 peerRequestStatus(req.path, out)
@@ -184,21 +211,10 @@ class LocalHttpServer(
             return sendText(out, 400, "Invalid file list")
         }
         val request = PeerTransferRequest(id, sender, files)
+        if (_pendingPeerRequests.value.size >= MAX_PEER_REQUESTS) return sendText(out, 429, "Too many pending requests")
         if (peerRequests.putIfAbsent(id, request) != null) return sendText(out, 409, "Request already exists")
         publishPeerRequests()
         sendJson(out, 202, JSONObject().put("ok", true))
-    }
-
-    private fun decidePeerRequest(req: Request, input: InputStream, out: OutputStream) {
-        val id = req.path.removePrefix("/peer/requests/").removeSuffix("/decision")
-        val request = peerRequests[id] ?: return sendText(out, 404, "Request not found")
-        val body = readJsonBody(req, input) ?: return sendText(out, 400, "Invalid decision")
-        if (!body.has("accepted")) return sendText(out, 400, "Missing decision")
-        val accepted = body.optBoolean("accepted")
-        if (peerRequests[id] != request || !decidePeerRequest(id, accepted)) {
-            return sendText(out, 409, "Request already decided")
-        }
-        sendJson(out, 200, JSONObject().put("decision", if (accepted) "accepted" else "rejected"))
     }
 
     private fun peerRequestStatus(path: String, out: OutputStream) {
@@ -348,12 +364,13 @@ class LocalHttpServer(
         val stream = runCatching { context.contentResolver.openInputStream(file.uri) }.getOrNull()
             ?: return sendText(out, 410, "File is no longer available on the phone")
         stream.use { src ->
-            val disposition = (if (inline) "inline" else "attachment") +
+            // HTML/SVG/XML could run script on this page's origin, so never render them and sandbox them.
+            val active = ACTIVE_MIME_PARTS.any { file.mime.contains(it, ignoreCase = true) }
+            val disposition = (if (inline && !active) "inline" else "attachment") +
                 "; filename=\"${asciiName(file.name)}\"; filename*=UTF-8''${pct(file.name)}"
-            writeHead(
-                out, 200, file.mime, file.size.takeIf { it >= 0 },
-                mapOf("Content-Disposition" to disposition),
-            )
+            val headers = mutableMapOf("Content-Disposition" to disposition)
+            if (active) headers["Content-Security-Policy"] = "sandbox"
+            writeHead(out, 200, file.mime, file.size.takeIf { it >= 0 }, headers)
             src.copyTo(out, 64 * 1024)
         }
     }
@@ -361,6 +378,7 @@ class LocalHttpServer(
     private fun receiveUpload(req: Request, input: InputStream, out: OutputStream) {
         val length = req.headers["content-length"]?.toLongOrNull()
             ?: return sendText(out, 411, "Content-Length required")
+        if (length < 0) return sendText(out, 400, "Invalid file size")
         if (req.headers["expect"].equals("100-continue", ignoreCase = true)) {
             out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray())
             out.flush()
@@ -395,11 +413,13 @@ class LocalHttpServer(
     private fun readHead(input: InputStream): String? {
         val buf = ByteArrayOutputStream()
         var state = 0 // progress through \r\n\r\n
+        val deadline = System.currentTimeMillis() + HEAD_TIMEOUT_MS
         while (true) {
             val b = input.read()
             if (b == -1) return null
             buf.write(b)
-            if (buf.size() > 16 * 1024) return null
+            // Slow senders must not hold a connection slot forever (MAX_CONNECTIONS).
+            if (buf.size() > 16 * 1024 || System.currentTimeMillis() > deadline) return null
             state = when {
                 b == 13 && state == 2 -> 3
                 b == 13 -> 1
@@ -444,7 +464,41 @@ class LocalHttpServer(
     private fun reason(code: Int) = when (code) {
         200 -> "OK"; 202 -> "Accepted"; 400 -> "Bad Request"; 403 -> "Forbidden"
         404 -> "Not Found"; 409 -> "Conflict"; 410 -> "Gone"; 411 -> "Length Required"
+        421 -> "Misdirected Request"; 429 -> "Too Many Requests"
         else -> "Error"
+    }
+
+    /** Constant-time token check with a per-address lockout against guessing. Codes are uppercase-only. */
+    private fun checkToken(candidate: String?, remote: InetAddress): Boolean {
+        val key = remote.hostAddress.orEmpty()
+        val ok = candidate != null &&
+            MessageDigest.isEqual(candidate.trim().uppercase().toByteArray(Charsets.UTF_8), tokenBytes)
+        if (ok) {
+            failedAttempts.remove(key)
+        } else {
+            val now = System.currentTimeMillis()
+            failedAttempts.compute(key) { _, old ->
+                if (old == null || now - old.since > LOCKOUT_MS) Attempts(1, now) else old.copy(count = old.count + 1)
+            }
+        }
+        return ok
+    }
+
+    private fun isLockedOut(remote: InetAddress): Boolean {
+        val attempts = failedAttempts[remote.hostAddress.orEmpty()] ?: return false
+        return attempts.count >= MAX_FAILED_ATTEMPTS && System.currentTimeMillis() - attempts.since <= LOCKOUT_MS
+    }
+
+    /** Blocks DNS-rebinding: browsers must use the IP address from the QR code, not a hostname. */
+    private fun isAllowedHost(host: String?): Boolean {
+        if (host.isNullOrBlank() || host.startsWith("[")) return true
+        return host.substringBefore(':').matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
+    }
+
+    private fun isLocalAddress(address: InetAddress): Boolean {
+        if (address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress) return true
+        // IPv6 unique-local addresses (fc00::/7) are private too.
+        return address is Inet6Address && (address.address[0].toInt() and 0xFE) == 0xFC
     }
 
     private fun decode(s: String) = runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
@@ -455,5 +509,11 @@ class LocalHttpServer(
         private const val TAG = "LocalHttpServer"
         private const val MAX_JSON_BYTES = 1024 * 1024
         private const val MAX_CHUNK_LINE_BYTES = 8192
+        private const val MAX_CONNECTIONS = 32
+        private const val MAX_FAILED_ATTEMPTS = 10
+        private const val LOCKOUT_MS = 5 * 60 * 1000L
+        private const val MAX_PEER_REQUESTS = 20
+        private const val HEAD_TIMEOUT_MS = 15_000L
+        private val ACTIVE_MIME_PARTS = listOf("html", "svg", "xml", "javascript")
     }
 }

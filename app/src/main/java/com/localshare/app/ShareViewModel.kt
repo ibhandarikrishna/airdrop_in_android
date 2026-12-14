@@ -1,6 +1,7 @@
 package com.localshare.app
 
 import android.app.Application
+import android.net.InetAddresses
 import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
@@ -10,7 +11,6 @@ import com.localshare.app.net.HotspotController
 import com.localshare.app.net.LocalHttpServer
 import com.localshare.app.net.NetworkUtils
 import com.localshare.app.net.PeerDevice
-import com.localshare.app.net.PeerDiscovery
 import com.localshare.app.net.PeerTransferRequest
 import com.localshare.app.net.RemoteClient
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.net.Inet6Address
 import java.security.SecureRandom
 
 enum class ShareMode { HOTSPOT, WIFI }
@@ -34,6 +35,7 @@ data class RemoteConnection(val name: String, val host: String, val reachable: B
 
 private const val SYNC_INTERVAL_MS = 2_000L
 private const val MAX_ATTEMPTS = 3
+private const val TOKEN_LENGTH = 10
 
 sealed interface ShareStatus {
     data object Idle : ShareStatus
@@ -58,15 +60,13 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private val _status = MutableStateFlow<ShareStatus>(ShareStatus.Idle)
     val status: StateFlow<ShareStatus> = _status.asStateFlow()
 
-    private val _nearbyPeers = MutableStateFlow<List<PeerDevice>>(emptyList())
-    val nearbyPeers: StateFlow<List<PeerDevice>> = _nearbyPeers.asStateFlow()
-
-    private val _isDiscoveringPeers = MutableStateFlow(false)
-    val isDiscoveringPeers: StateFlow<Boolean> = _isDiscoveringPeers.asStateFlow()
-
     private val _remote = MutableStateFlow<RemoteConnection?>(null)
     /** The other phone this app scanned and is syncing with (browser-style), or null. */
     val remote: StateFlow<RemoteConnection?> = _remote.asStateFlow()
+
+    private val _pendingConnection = MutableStateFlow<PeerDevice?>(null)
+    /** A scanned phone waiting for the user to confirm before any file is exchanged. */
+    val pendingConnection: StateFlow<PeerDevice?> = _pendingConnection.asStateFlow()
 
     private val _pendingPeerRequests = MutableStateFlow<List<PeerTransferRequest>>(emptyList())
     val pendingPeerRequests: StateFlow<List<PeerTransferRequest>> = _pendingPeerRequests.asStateFlow()
@@ -76,7 +76,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
 
     private var server: LocalHttpServer? = null
     private var hotspot: HotspotController? = null
-    private var peerDiscovery: PeerDiscovery? = null
     private var remoteJob: Job? = null
     private var pendingRequestsJob: Job? = null
 
@@ -95,7 +94,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             server = srv
-            peerDiscovery = PeerDiscovery(getApplication())
             pendingRequestsJob = viewModelScope.launch {
                 srv.pendingPeerRequests.collect { _pendingPeerRequests.value = it }
             }
@@ -106,7 +104,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                     if (ip == null) {
                         fail("This phone is not connected to Wi-Fi. Connect both devices to the same Wi-Fi, or use Phone hotspot.")
                     } else {
-                        advertisePeerServer(srv, token)
                         _status.value = ShareStatus.Ready(mode, url(ip, srv.port, token), srv.port, token)
                     }
                 }
@@ -119,7 +116,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                             viewModelScope.launch {
                                 val ip = waitForHotspotIp()
                                 if (_status.value !is ShareStatus.Starting) return@launch // stopped meanwhile
-                                advertisePeerServer(srv, token)
                                 // Keep the hotspot running even if the address is unknown:
                                 // the user can read it on the iPhone (Wi-Fi › (i) › Router).
                                 _status.value = ShareStatus.Ready(
@@ -148,32 +144,11 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         hotspot = null
         pendingRequestsJob?.cancel()
         pendingRequestsJob = null
-        peerDiscovery?.stop()
-        peerDiscovery = null
         server?.stop()
         server = null
-        _nearbyPeers.value = emptyList()
-        _isDiscoveringPeers.value = false
         _pendingPeerRequests.value = emptyList()
         _peerMessage.value = null
         _status.value = ShareStatus.Idle
-    }
-
-    fun discoverPeers() {
-        _peerMessage.value = null
-        val discovery = peerDiscovery
-        if (discovery == null) {
-            _peerMessage.value = "Start sharing on this phone before finding nearby devices."
-            return
-        }
-        _isDiscoveringPeers.value = true
-        discovery.discover(
-            onChanged = { _nearbyPeers.value = it },
-            onError = { code ->
-                _isDiscoveringPeers.value = false
-                _peerMessage.value = "Nearby discovery failed (code $code)."
-            },
-        )
     }
 
     /** Handles the QR shown by another Air Share phone: http://ip:port/#token */
@@ -184,13 +159,40 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val uri = runCatching { Uri.parse(text) }.getOrNull()
-        val host = uri?.host
+        val host = uri?.host?.removePrefix("[")?.removeSuffix("]")
         val token = uri?.fragment
-        if (uri == null || uri.scheme != "http" || host.isNullOrBlank() || token.isNullOrBlank() || uri.port <= 0) {
+        if (uri == null || uri.scheme != "http" || host.isNullOrBlank() || token.isNullOrBlank() ||
+            !token.matches(Regex("[A-Za-z0-9]{8,64}")) || uri.port !in 1..65535
+        ) {
             _peerMessage.value = "That QR code isn't an Air Share code. Scan the QR on the other phone's Air Share screen."
             return
         }
-        connectTo(PeerDevice(name = host, host = host, port = uri.port, token = token))
+        if (!isPrivateNetworkAddress(host)) {
+            // Never sync files with internet hosts or this phone itself, only with a phone on the local network.
+            _peerMessage.value = "That QR code points outside your local network, so Air Share won't connect to it."
+            return
+        }
+        _peerMessage.value = null
+        _pendingConnection.value = PeerDevice(name = host, host = host, port = uri.port, token = token)
+    }
+
+    fun confirmConnection() {
+        val peer = _pendingConnection.value ?: return
+        _pendingConnection.value = null
+        connectTo(peer)
+    }
+
+    fun cancelConnection() {
+        _pendingConnection.value = null
+    }
+
+    private fun isPrivateNetworkAddress(host: String): Boolean {
+        // Only accept IP literals: a hostname would need DNS, which could point anywhere.
+        if (!InetAddresses.isNumericAddress(host)) return false
+        val address = runCatching { InetAddresses.parseNumericAddress(host) }.getOrNull() ?: return false
+        if (address.isLoopbackAddress || address.isAnyLocalAddress) return false
+        return address.isSiteLocalAddress || address.isLinkLocalAddress ||
+            (address is Inet6Address && (address.address[0].toInt() and 0xFE) == 0xFC)
     }
 
     /**
@@ -254,12 +256,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         _remote.value = null
     }
 
-    fun stopDiscoveringPeers() {
-        peerDiscovery?.stopDiscovery()
-        _isDiscoveringPeers.value = false
-        _nearbyPeers.value = emptyList()
-    }
-
     fun decidePeerRequest(requestId: String, accepted: Boolean) {
         val currentServer = server ?: return
         currentServer.decidePeerRequest(requestId, accepted)
@@ -289,12 +285,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun fail(message: String) = showError(message)
 
-    private fun advertisePeerServer(server: LocalHttpServer, token: String) {
-        peerDiscovery?.advertise(server.port, token, deviceName()) { code ->
-            _peerMessage.value = "Could not advertise this phone nearby (code $code)."
-        }
-    }
-
     /** The hotspot interface can take a moment to get its IP address. */
     private suspend fun waitForHotspotIp(): String? {
         repeat(25) {
@@ -319,8 +309,9 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun randomToken(): String {
-        val chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        // Uppercase-only without look-alikes (I, O, 0, 1) so it can be typed on a Mac; ~50 bits of entropy.
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val rnd = SecureRandom()
-        return (1..8).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+        return (1..TOKEN_LENGTH).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
     }
 }

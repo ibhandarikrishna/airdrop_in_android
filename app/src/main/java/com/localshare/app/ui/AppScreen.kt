@@ -10,40 +10,32 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.text.format.Formatter
 import android.widget.Toast
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,20 +49,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.localshare.app.R
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.localshare.app.RemoteConnection
 import com.localshare.app.ShareMode
 import com.localshare.app.ShareStatus
@@ -79,6 +72,8 @@ import com.localshare.app.data.IncomingFile
 import com.localshare.app.data.OutgoingFile
 import com.localshare.app.net.PeerTransferRequest
 
+private const val FILE_ROW_INSET = 68 // 16 padding + 40 mark + 12 gap, in dp
+
 @Composable
 fun AppScreen(vm: ShareViewModel) {
     val context = LocalContext.current
@@ -86,6 +81,7 @@ fun AppScreen(vm: ShareViewModel) {
     val outgoing by vm.store.outgoing.collectAsStateWithLifecycle()
     val incoming by vm.store.incoming.collectAsStateWithLifecycle()
     val remote by vm.remote.collectAsStateWithLifecycle()
+    val pendingConnection by vm.pendingConnection.collectAsStateWithLifecycle()
     val pendingPeerRequests by vm.pendingPeerRequests.collectAsStateWithLifecycle()
     val peerMessage by vm.peerMessage.collectAsStateWithLifecycle()
     var selectedTransferTab by rememberSaveable { mutableIntStateOf(0) }
@@ -146,171 +142,149 @@ fun AppScreen(vm: ShareViewModel) {
         }
     }
 
+    val scanQr = {
+        GmsBarcodeScanning.getClient(
+            context,
+            GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build(),
+        ).startScan()
+            .addOnSuccessListener { code -> code.rawValue?.let(vm::connectFromQr) }
+            .addOnFailureListener {
+                Toast.makeText(context, "Could not open the QR scanner.", Toast.LENGTH_LONG).show()
+            }
+        Unit
+    }
+
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 20.dp, end = 20.dp,
-                top = padding.calculateTopPadding() + 24.dp,
-                bottom = padding.calculateBottomPadding() + 32.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        BrandMark()
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Air Share", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Text(
-                                "LOCAL  ·  PRIVATE  ·  DIRECT",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                letterSpacing = 1.1.sp,
-                            )
+        // Single centered column; capped width keeps line length comfortable on tablets.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier.fillMaxHeight().widthIn(max = 640.dp).fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = 16.dp, end = 16.dp,
+                    top = padding.calculateTopPadding() + 12.dp,
+                    bottom = padding.calculateBottomPadding() + 40.dp,
+                ),
+            ) {
+                item { LargeTitleHeader(status = status, remote = remote) }
+
+                // One phone shows a QR (sender), the other scans it (receiver): show only the section for this phone's role.
+                if (remote == null) {
+                    item {
+                        ShareSection(
+                            status = status,
+                            onStartHotspot = startHotspot,
+                            onStartWifi = { vm.start(ShareMode.WIFI) },
+                            onStop = vm::stop,
+                        )
+                    }
+                }
+
+                if (remote != null || (status !is ShareStatus.Ready && status !is ShareStatus.Starting)) {
+                    item {
+                        PeerSection(
+                            remote = remote,
+                            message = peerMessage,
+                            onDisconnect = vm::disconnectRemote,
+                            onScanQr = scanQr,
+                            onClearMessage = vm::clearPeerMessage,
+                        )
+                    }
+                }
+
+                item {
+                    SegmentedControl(
+                        options = listOf("Send · ${outgoing.size}", "Receive · ${incoming.size}"),
+                        selected = selectedTransferTab,
+                        onSelect = { selectedTransferTab = it },
+                        modifier = Modifier.padding(top = 28.dp),
+                    )
+                }
+
+                if (selectedTransferTab == 0) {
+                    item { Column {
+                        GroupHeader("Ready to send") {
+                            if (outgoing.isNotEmpty()) {
+                                TextButton(
+                                    onClick = vm.store::clearOutgoing,
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) { Text("Clear", style = MaterialTheme.typography.bodyLarge) }
+                            }
+                        }
+                        GroupCard(shape = groupShape(isFirst = true, isLast = outgoing.isEmpty())) {
+                            Column(
+                                Modifier.padding(GroupPadding),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    TintedButton(
+                                        "Add photos",
+                                        // Document picker returns the untouched original file (name, EXIF, no transcoding).
+                                        onClick = { docPicker.launch(arrayOf("image/*", "video/*", "audio/*")) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TintedButton(
+                                        "Add files",
+                                        onClick = { docPicker.launch(arrayOf("*/*")) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                TintedButton(
+                                    "Add a folder",
+                                    onClick = { folderPicker.launch(null) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    } }
+                    itemsIndexed(outgoing, key = { _, file -> "out-" + file.id }) { index, file ->
+                        GroupCard(shape = groupShape(isFirst = false, isLast = index == outgoing.lastIndex)) {
+                            GroupDivider(if (index == 0) 0.dp else FILE_ROW_INSET.dp)
+                            OutgoingRow(file, context) { vm.store.removeOutgoing(file.id) }
                         }
                     }
-                    Text(
-                        "Move photos and files directly between your devices.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // One phone shows a QR (sender), the other scans it (receiver): show only the card for this phone's role.
-            if (remote == null) {
-                item {
-                    ConnectionCard(
-                        status = status,
-                        onStartHotspot = startHotspot,
-                        onStartWifi = { vm.start(ShareMode.WIFI) },
-                        onStop = vm::stop,
-                    )
-                }
-            }
-
-            if (remote != null || (status !is ShareStatus.Ready && status !is ShareStatus.Starting)) {
-                item {
-                    PeerConnectionCard(
-                        remote = remote,
-                        message = peerMessage,
-                        onDisconnect = vm::disconnectRemote,
-                        onScanQr = {
-                            GmsBarcodeScanning.getClient(
-                                context,
-                                GmsBarcodeScannerOptions.Builder()
-                                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                                    .build(),
-                            ).startScan()
-                                .addOnSuccessListener { code -> code.rawValue?.let(vm::connectFromQr) }
-                                .addOnFailureListener {
-                                    Toast.makeText(context, "Could not open the QR scanner.", Toast.LENGTH_LONG).show()
-                                }
-                        },
-                        onClearMessage = vm::clearPeerMessage,
-                    )
-                }
-            }
-
-            item {
-                TransferTabs(
-                    selected = selectedTransferTab,
-                    outgoingCount = outgoing.size,
-                    incomingCount = incoming.size,
-                    onSelect = { selectedTransferTab = it },
-                )
-            }
-
-            if (selectedTransferTab == 0) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Column(
-                            Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SectionHeader("Ready to send") {
-                                if (outgoing.isNotEmpty()) {
-                                    TextButton(
-                                        onClick = vm.store::clearOutgoing,
-                                        modifier = Modifier.heightIn(min = 44.dp),
-                                    ) { Text("Clear") }
-                                }
-                            }
-                            Text(
-                                "Choose what the other device can receive.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    // Document picker returns the untouched original file (name, EXIF, no transcoding).
-                                    onClick = { docPicker.launch(arrayOf("image/*", "video/*", "audio/*")) },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                ) { Text("Add photos") }
-                                OutlinedButton(
-                                    onClick = { docPicker.launch(arrayOf("*/*")) },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                ) { Text("Add files") }
-                            }
-                            OutlinedButton(
-                                onClick = { folderPicker.launch(null) },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(14.dp),
-                            ) { Text("Add a folder") }
+                    item {
+                        GroupFooter(
                             if (outgoing.isEmpty()) {
+                                "Choose what the other device can receive. Or choose Air Share from your Gallery or Files share menu."
+                            } else {
+                                "Originals are sent as they are: same name, same quality."
+                            },
+                        )
+                    }
+                } else {
+                    item { Column {
+                        GroupHeader("Received on this phone") {
+                            if (incoming.any { it.done || it.failed }) {
+                                TextButton(
+                                    onClick = vm.store::clearFinishedIncoming,
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                ) { Text("Clear list", style = MaterialTheme.typography.bodyLarge) }
+                            }
+                        }
+                        if (incoming.isEmpty()) {
+                            GroupCard {
                                 Text(
-                                    "Or choose Air Share from your Gallery or Files share menu.",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    "No files yet",
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = GroupPadding, vertical = 22.dp),
+                                    style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
                                 )
                             }
                         }
-
-                    }
-                }
-                items(outgoing, key = { "out-" + it.id }) { file ->
-                    OutgoingRow(file, context) { vm.store.removeOutgoing(file.id) }
-                }
-            } else {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Column(
-                            Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            SectionHeader("Received on this phone") {
-                                if (incoming.any { it.done || it.failed }) {
-                                    TextButton(
-                                        onClick = vm.store::clearFinishedIncoming,
-                                        modifier = Modifier.heightIn(min = 44.dp),
-                                    ) { Text("Clear list") }
-                                }
-                            }
-                            if (incoming.isEmpty()) {
-                                Text(
-                                    "Files sent from the other device appear here. Photos go to Pictures, videos to Movies, and other files to Downloads.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                    } }
+                    val received = incoming.asReversed()
+                    itemsIndexed(received, key = { _, file -> "in-" + file.id }) { index, file ->
+                        GroupCard(shape = groupShape(isFirst = index == 0, isLast = index == received.lastIndex)) {
+                            if (index > 0) GroupDivider(FILE_ROW_INSET.dp)
+                            IncomingRow(file, context)
                         }
                     }
-                }
-                items(incoming.asReversed(), key = { "in-" + it.id }) { file ->
-                    IncomingRow(file, context)
+                    item {
+                        GroupFooter("Files sent from the other device appear here. Photos go to Pictures, videos to Movies, and other files to Downloads.")
+                    }
                 }
             }
         }
@@ -322,188 +296,195 @@ fun AppScreen(vm: ShareViewModel) {
             onDecline = { vm.decidePeerRequest(request.id, false) },
         )
     }
+    pendingConnection?.let { peer ->
+        AlertDialog(
+            onDismissRequest = vm::cancelConnection,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("Connect to this phone?") },
+            text = {
+                Text(
+                    "Address: ${peer.host}\n\nOnly connect to a phone you can see in front of you. Its shared files will download here, and files you add under Send will be sent to it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = vm::confirmConnection, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Connect", style = MaterialTheme.typography.labelLarge)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::cancelConnection, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", style = MaterialTheme.typography.bodyLarge)
+                }
+            },
+        )
+    }
 }
 
 @Composable
-private fun TransferTabs(
-    selected: Int,
-    outgoingCount: Int,
-    incomingCount: Int,
-    onSelect: (Int) -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
-            .padding(4.dp)
-            .selectableGroup(),
+private fun LargeTitleHeader(status: ShareStatus, remote: RemoteConnection?) {
+    val air = LocalAirColors.current
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        listOf("Send" to outgoingCount, "Receive" to incomingCount).forEachIndexed { index, (label, count) ->
-            val isSelected = selected == index
-            Box(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .background(
-                        if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        RoundedCornerShape(12.dp),
-                    )
-                    .selectable(
-                        selected = isSelected,
-                        role = Role.Tab,
-                        onClick = { onSelect(index) },
-                    )
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    "$label  $count",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
+        Text("Air Share", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onBackground)
+        Text(
+            "Send photos and files to devices next to you. No internet needed.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val pill: Pair<String, Color>? = when {
+            remote != null && remote.reachable -> "Connected to ${remote.name}" to air.success
+            remote != null -> "Reconnecting to ${remote.name}…" to MaterialTheme.colorScheme.onSurfaceVariant
+            status is ShareStatus.Ready ->
+                (if (status.mode == ShareMode.HOTSPOT) "Sharing · Phone hotspot" else "Sharing · Same Wi-Fi") to air.success
+            status is ShareStatus.Starting -> "Starting…" to MaterialTheme.colorScheme.onSurfaceVariant
+            else -> null
+        }
+        if (pill != null) {
+            Spacer(Modifier.height(2.dp))
+            StatusPill(pill.first, pill.second)
         }
     }
 }
 
 @Composable
-private fun ConnectionCard(
+private fun ShareSection(
     status: ShareStatus,
     onStartHotspot: () -> Unit,
     onStartWifi: () -> Unit,
     onStop: () -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            when (status) {
-                ShareStatus.Idle, is ShareStatus.Error -> {
-                    if (status is ShareStatus.Error) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                        ) {
-                            Text(
-                                status.message,
-                                modifier = Modifier.padding(12.dp),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
-                    Text(
-                        "Start local sharing",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "Choose how this phone and the other device connect.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(
-                        onClick = onStartHotspot,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        shape = RoundedCornerShape(16.dp),
+) = Column {
+    GroupHeader("Share from this phone")
+    when (status) {
+        ShareStatus.Idle, is ShareStatus.Error -> {
+            GroupCard {
+                if (status is ShareStatus.Error) {
+                    Row(
+                        Modifier.padding(start = GroupPadding, end = GroupPadding, top = GroupPadding),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Start phone hotspot")
+                        RoundMark("!", LocalAirColors.current.destructive, MaterialTheme.colorScheme.surface, 24.dp)
+                        Text(
+                            status.message,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
+                }
+                Column(Modifier.padding(GroupPadding), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PrimaryButton("Start phone hotspot", onStartHotspot, Modifier.fillMaxWidth())
                     Text(
                         "Direct connection. No router or internet needed.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    OutlinedButton(
-                        onClick = onStartWifi,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Text("Use the same Wi-Fi")
-                    }
+                    Spacer(Modifier.height(6.dp))
+                    TintedButton("Use the same Wi-Fi", onStartWifi, Modifier.fillMaxWidth())
                     Text(
-                        "Transfers stay on your local network.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "For a Wi-Fi you trust, like home or office. Transfers stay on your local network.",
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            GroupFooter("The other device scans a QR code from this phone to connect.")
+        }
 
-                ShareStatus.Starting -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(24.dp))
-                    Spacer(Modifier.size(12.dp))
-                    Text("Setting up your local link…", style = MaterialTheme.typography.bodyLarge)
-                }
-
-                is ShareStatus.Ready -> ReadyContent(status, onStop)
+        ShareStatus.Starting -> GroupCard {
+            Row(
+                Modifier.padding(GroupPadding).heightIn(min = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                Text("Setting up your local link…", style = MaterialTheme.typography.bodyLarge)
             }
         }
+
+        is ShareStatus.Ready -> ReadyContent(status, onStop)
     }
 }
 
 @Composable
-private fun PeerConnectionCard(
+private fun PeerSection(
     remote: RemoteConnection?,
     message: String?,
     onDisconnect: () -> Unit,
     onScanQr: () -> Unit,
     onClearMessage: () -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (remote != null) {
-                Text("Connected to ${remote.name}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (remote.reachable) {
-                        "Files the other phone adds download here automatically. Files you add under Send go to it automatically."
-                    } else {
-                        "Trying to reach ${remote.host}… Make sure both phones are on the same Wi-Fi or hotspot."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+) = Column {
+    val air = LocalAirColors.current
+    if (remote != null) {
+        GroupHeader("Connected phone")
+        GroupCard {
+            Row(
+                Modifier.padding(GroupPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RoundMark(
+                    remote.name.trim().take(1).uppercase().ifEmpty { "?" },
+                    air.accentFill,
+                    air.onAccentFill,
+                    40.dp,
                 )
-                OutlinedButton(
-                    onClick = onDisconnect,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("Disconnect") }
-            } else {
-                Text("Receive from another phone", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "On the sending phone, tap Phone hotspot or Same Wi-Fi to show a QR code. Then scan it here. Files sync both ways automatically, like the browser page.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(
-                    onClick = onScanQr,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("Scan QR from other phone") }
-            }
-            if (message != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        message,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        remote.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    TextButton(onClick = onClearMessage) { Text("Dismiss") }
+                    Text(
+                        if (remote.reachable) "Connected · syncing both ways" else "Trying to reach ${remote.host}…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (remote.reachable) air.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
+            MessageRow(message, onClearMessage)
+            GroupDivider()
+            RowButton("Disconnect", onDisconnect, color = air.destructive)
         }
+        GroupFooter(
+            if (remote.reachable) {
+                "Files the other phone adds download here automatically. Files you add under Send go to it automatically."
+            } else {
+                "Make sure both phones are on the same Wi-Fi or hotspot."
+            },
+        )
+    } else {
+        GroupHeader("Receive from another phone")
+        GroupCard {
+            Column(Modifier.padding(GroupPadding)) {
+                TintedButton("Scan QR from other phone", onScanQr, Modifier.fillMaxWidth())
+            }
+            MessageRow(message, onClearMessage)
+        }
+        GroupFooter("On the sending phone, tap Start phone hotspot or Use the same Wi-Fi to show a QR code, then scan it here. Files sync both ways automatically, like the browser page.")
+    }
+}
+
+@Composable
+private fun MessageRow(message: String?, onClearMessage: () -> Unit) {
+    if (message == null) return
+    GroupDivider()
+    Row(
+        Modifier.padding(start = GroupPadding, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            message,
+            modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = onClearMessage, modifier = Modifier.heightIn(min = 44.dp)) { Text("Dismiss") }
     }
 }
 
@@ -515,13 +496,14 @@ private fun PeerApprovalDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDecline,
+        shape = RoundedCornerShape(16.dp),
         title = { Text("Receive files from ${request.sender}?") },
         text = {
             Column(
                 modifier = Modifier.heightIn(max = 300.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("${request.files.size} file(s):")
+                Text("${request.files.size} file(s):", style = MaterialTheme.typography.bodyMedium)
                 LazyColumn {
                     items(request.files, key = { it.id }) { file ->
                         Text(
@@ -535,10 +517,14 @@ private fun PeerApprovalDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onApprove) { Text("Receive") }
+            TextButton(onClick = onApprove, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Receive", style = MaterialTheme.typography.labelLarge)
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDecline) { Text("Decline") }
+            TextButton(onClick = onDecline, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Decline", style = MaterialTheme.typography.bodyLarge)
+            }
         },
     )
 }
@@ -546,324 +532,262 @@ private fun PeerApprovalDialog(
 @Composable
 private fun ReadyContent(status: ShareStatus.Ready, onStop: () -> Unit) {
     val context = LocalContext.current
+    val air = LocalAirColors.current
     val hasWifiStep = status.mode == ShareMode.HOTSPOT && status.ssid != null
     var step by rememberSaveable(status.url) { mutableIntStateOf(if (hasWifiStep) 1 else 2) }
 
-    if (hasWifiStep) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            StepButton("1. Join Wi-Fi", step == 1, Modifier.weight(1f)) { step = 1 }
-            StepButton("2. Open page", step == 2, Modifier.weight(1f)) { step = 2 }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (hasWifiStep) {
+            SegmentedControl(
+                options = listOf("1. Join Wi-Fi", "2. Open page"),
+                selected = step - 1,
+                onSelect = { step = it + 1 },
+            )
         }
-    }
 
-    if (step == 1 && hasWifiStep) {
-        Text(
-            "Phone: scan to join the shown Wi-Fi. MacBook: open the Wi-Fi menu, select \"${status.ssid}\", and enter the password below.",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        QrImage(QrCode.wifiPayload(status.ssid!!, status.password))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-        ) {
-            SelectionContainer {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Wi-Fi name", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(status.ssid!!, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace)
-                    if (!status.password.isNullOrEmpty()) {
-                        Text("Password", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(status.password, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace)
+        if (step == 1 && hasWifiStep) {
+            PairingPass(
+                top = { QrImage(QrCode.wifiPayload(status.ssid!!, status.password)) },
+                details = {
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PassField("Wi-Fi name", status.ssid!!)
+                            if (!status.password.isNullOrEmpty()) PassField("Password", status.password)
+                        }
+                    }
+                },
+            )
+            Instruction(
+                "Phone: scan to join the Wi-Fi. MacBook: open the Wi-Fi menu, select \"${status.ssid}\", and enter the password. A \"No internet\" message is expected; the connection is only for file transfer.",
+            )
+            PrimaryButton("I’m connected", { step = 2 }, Modifier.fillMaxWidth())
+        } else if (status.url == null) {
+            GroupCard {
+                Column(Modifier.padding(GroupPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Find the router address", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "On the other device, open details for \"${status.ssid}\" in Wi-Fi settings. Use its Router or Gateway address in the link below:",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    SelectionContainer {
+                        Text(
+                            "http://ROUTER:${status.port}/?k=${status.token}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Text(
+                        "Replace ROUTER with that address, then open the link in a browser.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    status.diagnostics?.let {
+                        SelectionContainer {
+                            Text(
+                                "Debug info (please send to developer): $it",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
-        }
-        Text(
-            "A \"No internet\" message is expected; the connection is only for file transfer.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(
-            onClick = { step = 2 },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-            shape = RoundedCornerShape(16.dp),
-        ) { Text("I’m connected") }
-    } else if (status.url == null) {
-        Text("Find the router address", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(
-            "On the other device, open details for \"${status.ssid}\" in Wi-Fi settings. Use its Router or Gateway address in the link below:"
-        )
-        SelectionContainer {
-            Text("http://ROUTER:${status.port}/?k=${status.token}", fontFamily = FontFamily.Monospace)
-        }
-        Text(
-            "Replace ROUTER with that address, then open the link in a browser.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        status.diagnostics?.let {
-            SelectionContainer {
-                Text(
-                    "Debug info (please send to developer): $it",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    } else {
-        Text(
-            if (status.mode == ShareMode.HOTSPOT) {
-                "Phone: scan the QR code to open the transfer page. MacBook: connect to the Wi-Fi shown above, open the address below in Safari, then enter the code."
-            } else {
-                "Phone: scan the QR code to open the transfer page. MacBook: connect to the same Wi-Fi as Android, open the address below in Safari, then enter the code."
-            },
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        QrImage(status.url)
-        Text("MacBook manual entry:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-        ) {
-            SelectionContainer {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Address", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(status.url.substringBefore("#"), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-                }
-            }
-        }
-        Text(
-            "8-character code (not case-sensitive)",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-        ) {
-            SelectionContainer {
-                Text(
-                    status.token.uppercase(),
-                    modifier = Modifier.padding(14.dp),
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp,
-                    ),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-        Text(
-            "Open the address in a browser and enter the code on the page. Uppercase or lowercase is fine. It only works while sharing is active on the same local network.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
-                onClick = {
-                    context.getSystemService(ClipboardManager::class.java)
-                        .setPrimaryClip(ClipData.newPlainText("Air Share link", status.url))
-                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+        } else {
+            PairingPass(
+                top = { QrImage(status.url) },
+                details = {
+                    Text(
+                        "10-character code (not case-sensitive)".uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PassSecondary,
+                        letterSpacing = 0.6.sp,
+                    )
+                    SelectionContainer {
+                        Text(
+                            status.token.uppercase(),
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 4.sp,
+                            ),
+                            color = PassInk,
+                        )
+                    }
                 },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) { Text("Copy link") }
-            Button(
-                onClick = { shareLink(context, status.url) },
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) { Text("Share link") }
-        }
-        if (status.mode == ShareMode.HOTSPOT) {
-            Text(
-                "If the page won't open on another Android phone, it may be using mobile data instead of this no-internet Wi-Fi. Temporarily turn off mobile data or disable automatic switching to mobile data, then try again. Alternatively, connect both phones to the same Wi-Fi and use Same Wi-Fi.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Instruction(
+                if (status.mode == ShareMode.HOTSPOT) {
+                    "Phone: scan the QR code to open the transfer page. MacBook: stay on the Wi-Fi from step 1, open the address below in Safari, then enter the code."
+                } else {
+                    "Phone: scan the QR code to open the transfer page. MacBook: connect to the same Wi-Fi as this phone, open the address below in Safari, then enter the code."
+                },
             )
         }
     }
 
-    OutlinedButton(
-        onClick = onStop,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        shape = RoundedCornerShape(16.dp),
-    ) { Text("Stop sharing") }
+    if (status.url != null && step == 2) {
+        GroupHeader("Open on a Mac")
+        GroupCard {
+            SelectionContainer {
+                Column(Modifier.padding(horizontal = GroupPadding, vertical = 12.dp)) {
+                    Text("Address", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        status.url.substringBefore("#"),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+            GroupDivider()
+            Row(
+                Modifier.padding(GroupPadding),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TintedButton(
+                    "Copy link",
+                    onClick = {
+                        context.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(ClipData.newPlainText("Air Share link", status.url))
+                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                PrimaryButton("Share link", { shareLink(context, status.url) }, Modifier.weight(1f))
+            }
+        }
+        if (status.mode == ShareMode.WIFI) {
+            GroupFooter(
+                "Trusted Wi-Fi only. Use Same Wi-Fi on a network you trust (home or office). On café or public Wi-Fi, use Phone hotspot instead: it's a private network only your devices can join.",
+                color = air.destructive,
+            )
+        } else {
+            GroupFooter(
+                "If the page won't open on another Android phone, it may be using mobile data instead of this no-internet Wi-Fi. Temporarily turn off mobile data or disable automatic switching to mobile data, then try again. Or connect both phones to the same Wi-Fi and use Same Wi-Fi.",
+            )
+        }
+    }
+
+    Spacer(Modifier.height(20.dp))
+    GroupCard {
+        RowButton("Stop sharing", onStop, color = air.destructive)
+    }
 }
 
 @Composable
-private fun StepButton(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    if (selected) {
-        Button(
-            onClick = onClick,
-            modifier = modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(14.dp),
-        ) { Text(label) }
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            modifier = modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(14.dp),
-        ) { Text(label) }
+private fun Instruction(text: String) {
+    Text(
+        text,
+        modifier = Modifier.padding(horizontal = GroupPadding),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun PassField(label: String, value: String) {
+    Column {
+        Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = PassSecondary, letterSpacing = 0.6.sp)
+        Text(value, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace, color = PassInk)
     }
 }
 
 @Composable
 private fun QrImage(text: String) {
     val bitmap = remember(text) { QrCode.bitmap(text).asImageBitmap() }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color.White,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = "QR code",
-                modifier = Modifier
-                    .size(240.dp)
-                    .padding(10.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun BrandMark() {
-    Box(
-        modifier = Modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(16.dp)),
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_launcher_background),
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Image(
-            painter = painterResource(R.drawable.ic_launcher_foreground),
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-}
-
-@Composable
-private fun SectionHeader(title: String, action: @Composable () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            title,
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        action()
-    }
+    Image(
+        bitmap = bitmap,
+        contentDescription = "QR code",
+        modifier = Modifier.size(220.dp),
+    )
 }
 
 @Composable
 private fun OutgoingRow(file: OutgoingFile, context: Context, onRemove: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = GroupPadding, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            FileTypeMark(fileMark(file.mime))
-            Column(Modifier.weight(1f)) {
-                Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                if (file.folderPath.isNotEmpty()) {
-                    Text(
-                        file.folderPath,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
+        FileTypeMark(fileMark(file.mime))
+        Column(Modifier.weight(1f)) {
+            Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            if (file.folderPath.isNotEmpty()) {
                 Text(
-                    size(context, file.size),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    file.folderPath,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
-            TextButton(
-                onClick = onRemove,
-                modifier = Modifier.heightIn(min = 44.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp),
-            ) { Text("Remove") }
+            Text(
+                size(context, file.size),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
+        TextButton(
+            onClick = onRemove,
+            modifier = Modifier.heightIn(min = 44.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+        ) { Text("Remove", style = MaterialTheme.typography.bodyLarge, color = LocalAirColors.current.destructive) }
     }
 }
 
 @Composable
 private fun IncomingRow(file: IncomingFile, context: Context) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    val air = LocalAirColors.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = GroupPadding, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            FileTypeMark(fileMark(file.mime))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                if (file.folderPath.isNotEmpty()) {
-                    Text(
-                        file.folderPath,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelMedium,
+        FileTypeMark(fileMark(file.mime))
+        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            if (file.folderPath.isNotEmpty()) {
+                Text(
+                    file.folderPath,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            when {
+                file.failed -> Text(
+                    "Transfer failed",
+                    color = air.destructive,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                file.done -> Text(
+                    "✓ Saved · ${size(context, file.total)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = air.success,
+                )
+                else -> {
+                    val p = if (file.total > 0) file.received.toFloat() / file.total else 0f
+                    LinearProgressIndicator(
+                        progress = { p },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         color = MaterialTheme.colorScheme.primary,
+                        trackColor = air.grayFill,
+                        strokeCap = StrokeCap.Round,
+                    )
+                    Text(
+                        "${size(context, file.received)} of ${size(context, file.total)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                when {
-                    file.failed -> Text(
-                        "Transfer failed",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    file.done -> Text(
-                        "Saved · ${size(context, file.total)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                    else -> {
-                        val p = if (file.total > 0) file.received.toFloat() / file.total else 0f
-                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-                        Text(
-                            "${size(context, file.received)} / ${size(context, file.total)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
             }
-            if (file.done && file.uri != null) {
-                TextButton(
-                    onClick = { openFile(context, file) },
-                    modifier = Modifier.heightIn(min = 44.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp),
-                ) { Text("Open") }
-            }
+        }
+        if (file.done && file.uri != null) {
+            TextButton(
+                onClick = { openFile(context, file) },
+                modifier = Modifier.heightIn(min = 44.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+            ) { Text("Open", style = MaterialTheme.typography.bodyLarge) }
         }
     }
 }
@@ -871,8 +795,8 @@ private fun IncomingRow(file: IncomingFile, context: Context) {
 @Composable
 private fun FileTypeMark(label: String) {
     Surface(
-        modifier = Modifier.size(44.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.size(40.dp),
+        shape = RoundedCornerShape(9.dp),
         color = MaterialTheme.colorScheme.primaryContainer,
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -889,6 +813,7 @@ private fun FileTypeMark(label: String) {
 private fun fileMark(mime: String): String = when {
     mime.startsWith("image/") -> "IMG"
     mime.startsWith("video/") -> "VID"
+    mime.startsWith("audio/") -> "AUD"
     mime == "application/pdf" -> "PDF"
     else -> "FILE"
 }

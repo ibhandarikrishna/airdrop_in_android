@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicLong
 
@@ -131,9 +132,12 @@ class TransferStore(context: Context) {
         }
         val mimeType: String? = resolver.getType(uri)
         val displayName: String? = queriedName
-        var finalName: String = if (!displayName.isNullOrBlank()) displayName else (uri.lastPathSegment ?: "file")
+        val usedFallbackName = displayName.isNullOrBlank()
+        var finalName: String = if (!usedFallbackName) displayName!! else (uri.lastPathSegment ?: "file")
+        val isMedia = mimeType != null && (mimeType.startsWith("image/") || mimeType.startsWith("video/"))
         // Photo picker can return a bare numeric ID with no extension; derive one from the MIME type.
-        if (!finalName.contains('.')) {
+        // Only for fallback names or photos/videos, so real extensionless files (Makefile, LICENSE) keep their name.
+        if ((usedFallbackName || isMedia) && !finalName.contains('.')) {
             val ext: String? = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
             if (ext != null) finalName = "$finalName.$ext"
         }
@@ -175,6 +179,9 @@ class TransferStore(context: Context) {
         folderPath: String = "",
     ): IncomingFile {
         require(length >= -1L) { "Invalid incoming file size" }
+        if (length > 0 && length > freeSpace() - STORAGE_RESERVE_BYTES) {
+            throw IOException("Not enough free space on this phone for $rawName.")
+        }
         val name = sanitizeName(rawName)
         val safeFolderPath = sanitizeRelativePath(folderPath)
         val mime = rawMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: guessMime(name)
@@ -201,6 +208,10 @@ class TransferStore(context: Context) {
                     os.write(buf, 0, n)
                     if (remaining > 0) remaining -= n
                     written += n
+                    if (remaining < 0 && written % SPACE_CHECK_BYTES < n && freeSpace() < STORAGE_RESERVE_BYTES) {
+                        // Unknown-length transfers: stop before the phone's storage fills up.
+                        throw IOException("Not enough free space on this phone.")
+                    }
                     if (written - lastReport >= 512 * 1024) {
                         lastReport = written
                         val progress = written
@@ -220,6 +231,9 @@ class TransferStore(context: Context) {
     }
 
     fun clearFinishedIncoming() = _incoming.update { list -> list.filterNot { it.done || it.failed } }
+
+    private fun freeSpace(): Long =
+        runCatching { (appContext.getExternalFilesDir(null) ?: appContext.filesDir).usableSpace }.getOrDefault(Long.MAX_VALUE)
 
     private fun insertPending(name: String, mime: String, folderPath: String): Uri? {
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
@@ -248,6 +262,10 @@ class TransferStore(context: Context) {
     private fun markFailed(id: Long) = updateIncoming(id) { it.copy(failed = true) }
 
     companion object {
+        /** Keep this much space free so a transfer can never fill the phone completely. */
+        private const val STORAGE_RESERVE_BYTES = 200L * 1024 * 1024
+        private const val SPACE_CHECK_BYTES = 32L * 1024 * 1024
+
         fun guessMime(name: String): String {
             val ext = name.substringAfterLast('.', "").lowercase()
             return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
@@ -255,7 +273,13 @@ class TransferStore(context: Context) {
 
         fun sanitizeName(name: String): String {
             val cleaned = name.substringAfterLast('/').substringAfterLast('\\')
-                .replace(Regex("""[\u0000-\u001f:*?"<>|]"""), "_")
+                .replace(Regex("""[\u0000-\u001f\u007f:*?"<>|]"""), "_")
+                // Drop invisible/bidi characters (e.g. U+202E) that can disguise "evil.apk" as an image name.
+                .filterNot {
+                    val type = Character.getType(it)
+                    type == Character.FORMAT.toInt() || type == Character.LINE_SEPARATOR.toInt() ||
+                        type == Character.PARAGRAPH_SEPARATOR.toInt()
+                }
                 .trim().trimStart('.')
             return cleaned.take(120).ifBlank { "file" }
         }

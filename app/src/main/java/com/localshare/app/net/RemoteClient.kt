@@ -27,9 +27,16 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
         val connection = open("GET", "/api/info", "")
         try {
             checkStatus(connection)
-            val json = JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            if (connection.contentLengthLong > MAX_INFO_BYTES) throw IOException("File list is too large.")
+            val body = connection.inputStream.use { input ->
+                val bytes = input.readNBytesCompat(MAX_INFO_BYTES + 1)
+                if (bytes.size > MAX_INFO_BYTES) throw IOException("File list is too large.")
+                String(bytes, Charsets.UTF_8)
+            }
+            val json = JSONObject(body)
             val array = json.optJSONArray("files")
-            val files = (0 until (array?.length() ?: 0)).mapNotNull { i ->
+            val count = minOf(array?.length() ?: 0, MAX_FILES)
+            val files = (0 until count).mapNotNull { i ->
                 val item = array!!.optJSONObject(i) ?: return@mapNotNull null
                 val id = item.optString("id")
                 if (id.isBlank()) null
@@ -41,7 +48,7 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
                     folder = item.optString("folder"),
                 )
             }
-            return RemoteInfo(json.optString("device").ifBlank { remote.name }, files)
+            return RemoteInfo(json.optString("device").ifBlank { remote.name }.take(80), files)
         } finally {
             connection.disconnect()
         }
@@ -105,6 +112,7 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
         val token = URLEncoder.encode(remote.token, "UTF-8")
         return (URL("http://$host:${remote.port}$path?k=$token$extraQuery").openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             useCaches = false
@@ -113,7 +121,20 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
 
     private fun pathPart(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        while (out.size() < limit) {
+            val n = read(buf, 0, minOf(buf.size, limit - out.size()))
+            if (n < 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     companion object {
+        private const val MAX_INFO_BYTES = 2 * 1024 * 1024
+        private const val MAX_FILES = 2_000
         private const val BUFFER_SIZE = 64 * 1024
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val READ_TIMEOUT_MS = 30_000
