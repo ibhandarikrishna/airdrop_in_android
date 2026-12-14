@@ -3,6 +3,7 @@ package com.localshare.app.data
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -21,6 +22,7 @@ data class OutgoingFile(
     val name: String,
     val size: Long,
     val mime: String,
+    val folderPath: String = "",
 )
 
 /** A file the iPhone/Mac is sending (or has sent) to this phone. */
@@ -29,6 +31,7 @@ data class IncomingFile(
     val name: String,
     val mime: String,
     val total: Long,
+    val folderPath: String = "",
     val received: Long = 0,
     val done: Boolean = false,
     val failed: Boolean = false,
@@ -56,13 +59,62 @@ class TransferStore(context: Context) {
         }
     }
 
+    fun addOutgoingFolder(treeUri: Uri) {
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val visited = mutableSetOf<String>()
+        val described = mutableListOf<OutgoingFile>()
+        val rootName = queryDocumentName(treeUri, rootId)
+            ?: throw IllegalStateException("Could not read the selected folder name")
+
+        fun visit(documentId: String, path: String) {
+            if (!visited.add(documentId)) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
+            resolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (cursor.moveToNext()) {
+                    val childId = cursor.getString(idColumn)
+                    val name = cursor.getString(nameColumn) ?: "file"
+                    if (cursor.getString(mimeColumn) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        visit(childId, listOf(path, name).filter { it.isNotBlank() }.joinToString("/"))
+                    } else {
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                        val file = describe(uri, path)
+                        if (file != null) described += file.copy(
+                            name = TransferStore.sanitizeName(name),
+                            size = if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) cursor.getLong(sizeColumn) else -1L,
+                        )
+                    }
+                }
+            } ?: throw IllegalStateException("Could not read the selected folder")
+        }
+
+        visit(rootId, rootName)
+        _outgoing.update { current ->
+            current + described.filter { file -> current.none { it.uri == file.uri } }
+        }
+    }
+
     fun removeOutgoing(id: String) = _outgoing.update { list -> list.filterNot { it.id == id } }
 
     fun clearOutgoing() = _outgoing.update { emptyList() }
 
     fun findOutgoing(id: String): OutgoingFile? = _outgoing.value.firstOrNull { it.id == id }
 
-    private fun describe(uri: Uri): OutgoingFile? = runCatching {
+    private fun describe(uri: Uri, folderPath: String = ""): OutgoingFile? = runCatching {
         var name: String? = null
         var size = -1L
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
@@ -81,8 +133,22 @@ class TransferStore(context: Context) {
             name = finalName,
             size = size,
             mime = resolver.getType(uri) ?: guessMime(finalName),
+            folderPath = folderPath,
         )
     }.getOrNull()
+
+    private fun queryDocumentName(treeUri: Uri, documentId: String): String? {
+        val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+        return resolver.query(
+            documentUri,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.let { TransferStore.sanitizeName(it) } else null
+        }
+    }
 
     // ---------- incoming (iPhone -> Android) ----------
 
@@ -91,13 +157,21 @@ class TransferStore(context: Context) {
      * Photos -> Pictures/LocalShare, videos -> Movies/LocalShare, everything else -> Download/LocalShare.
      * Blocking: call from a background thread.
      */
-    fun saveIncoming(rawName: String, rawMime: String?, length: Long, source: InputStream): IncomingFile {
+    fun saveIncoming(
+        rawName: String,
+        rawMime: String?,
+        length: Long,
+        source: InputStream,
+        folderPath: String = "",
+    ): IncomingFile {
+        require(length >= -1L) { "Invalid incoming file size" }
         val name = sanitizeName(rawName)
+        val safeFolderPath = sanitizeRelativePath(folderPath)
         val mime = rawMime?.takeIf { it.isNotBlank() && it != "application/octet-stream" } ?: guessMime(name)
         val id = ids.getAndIncrement()
-        _incoming.update { it + IncomingFile(id, name, mime, length) }
+        _incoming.update { it + IncomingFile(id, name, mime, length, safeFolderPath) }
 
-        val uri = insertPending(name, mime) ?: run {
+        val uri = insertPending(name, mime, safeFolderPath) ?: run {
             markFailed(id)
             throw IllegalStateException("Could not create file in storage")
         }
@@ -109,11 +183,13 @@ class TransferStore(context: Context) {
                 var remaining = length
                 var done = 0L
                 var lastReport = 0L
-                while (remaining > 0) {
-                    val n = source.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                    if (n < 0) throw EOFException("Connection closed after $done of $length bytes")
+                while (remaining != 0L) {
+                    val requested = if (remaining > 0) minOf(buf.size.toLong(), remaining).toInt() else buf.size
+                    val n = source.read(buf, 0, requested)
+                    if (n < 0 && remaining > 0) throw EOFException("Connection closed after $done of $length bytes")
+                    if (n < 0) break
                     os.write(buf, 0, n)
-                    remaining -= n
+                    if (remaining > 0) remaining -= n
                     done += n
                     if (done - lastReport >= 512 * 1024) {
                         lastReport = done
@@ -122,7 +198,7 @@ class TransferStore(context: Context) {
                 }
             }
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-            updateIncoming(id) { it.copy(received = length, done = true, uri = uri) }
+            updateIncoming(id) { it.copy(total = done, received = done, done = true, uri = uri) }
             return _incoming.value.first { it.id == id }
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
@@ -133,20 +209,21 @@ class TransferStore(context: Context) {
 
     fun clearFinishedIncoming() = _incoming.update { list -> list.filterNot { it.done || it.failed } }
 
-    private fun insertPending(name: String, mime: String): Uri? {
+    private fun insertPending(name: String, mime: String, folderPath: String): Uri? {
         val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
         val (collection, folder) = when {
             mime.startsWith("image/") -> MediaStore.Images.Media.getContentUri(volume) to "Pictures/LocalShare"
             mime.startsWith("video/") -> MediaStore.Video.Media.getContentUri(volume) to "Movies/LocalShare"
             else -> MediaStore.Downloads.getContentUri(volume) to "Download/LocalShare"
         }
+        val destination = listOf(folder, folderPath).filter { it.isNotBlank() }.joinToString("/")
         fun values(path: String) = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, path)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        return runCatching { resolver.insert(collection, values(folder)) }.getOrNull()
+        return runCatching { resolver.insert(collection, values(destination)) }.getOrNull()
             // Fallback: some devices reject unusual image/video types in the media collections.
             ?: runCatching {
                 resolver.insert(MediaStore.Downloads.getContentUri(volume), values("Download/LocalShare"))
@@ -170,5 +247,11 @@ class TransferStore(context: Context) {
                 .trim().trimStart('.')
             return cleaned.take(120).ifBlank { "file" }
         }
+
+        fun sanitizeRelativePath(path: String): String =
+            path.split('/', '\\')
+                .filter { it.isNotBlank() && it != "." && it != ".." }
+                .map(::sanitizeName)
+                .joinToString("/")
     }
 }

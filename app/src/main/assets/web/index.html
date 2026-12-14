@@ -325,6 +325,7 @@
       }
       var info = el("div", "info");
       info.appendChild(el("div", "name", f.name));
+      if (f.folder) info.appendChild(el("div", "muted", f.folder));
       info.appendChild(el("div", "muted", fmt(f.size)));
       li.appendChild(info);
 

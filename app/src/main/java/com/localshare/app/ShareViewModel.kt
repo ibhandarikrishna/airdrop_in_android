@@ -1,6 +1,7 @@
 package com.localshare.app
 
 import android.app.Application
+import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,7 +9,13 @@ import com.localshare.app.data.TransferStore
 import com.localshare.app.net.HotspotController
 import com.localshare.app.net.LocalHttpServer
 import com.localshare.app.net.NetworkUtils
+import com.localshare.app.net.PeerClient
+import com.localshare.app.net.PeerDevice
+import com.localshare.app.net.PeerDiscovery
+import com.localshare.app.net.PeerTransferRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,8 +50,25 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private val _status = MutableStateFlow<ShareStatus>(ShareStatus.Idle)
     val status: StateFlow<ShareStatus> = _status.asStateFlow()
 
+    private val _nearbyPeers = MutableStateFlow<List<PeerDevice>>(emptyList())
+    val nearbyPeers: StateFlow<List<PeerDevice>> = _nearbyPeers.asStateFlow()
+
+    private val _isDiscoveringPeers = MutableStateFlow(false)
+    val isDiscoveringPeers: StateFlow<Boolean> = _isDiscoveringPeers.asStateFlow()
+
+    private val _isSendingToPeer = MutableStateFlow(false)
+    val isSendingToPeer: StateFlow<Boolean> = _isSendingToPeer.asStateFlow()
+
+    private val _pendingPeerRequests = MutableStateFlow<List<PeerTransferRequest>>(emptyList())
+    val pendingPeerRequests: StateFlow<List<PeerTransferRequest>> = _pendingPeerRequests.asStateFlow()
+
+    private val _peerMessage = MutableStateFlow<String?>(null)
+    val peerMessage: StateFlow<String?> = _peerMessage.asStateFlow()
+
     private var server: LocalHttpServer? = null
     private var hotspot: HotspotController? = null
+    private var peerDiscovery: PeerDiscovery? = null
+    private var pendingRequestsJob: Job? = null
 
     fun start(mode: ShareMode) {
         val s = _status.value
@@ -61,6 +85,10 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             server = srv
+            peerDiscovery = PeerDiscovery(getApplication())
+            pendingRequestsJob = viewModelScope.launch {
+                srv.pendingPeerRequests.collect { _pendingPeerRequests.value = it }
+            }
 
             when (mode) {
                 ShareMode.WIFI -> {
@@ -68,6 +96,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                     if (ip == null) {
                         fail("This phone is not connected to Wi-Fi. Connect both devices to the same Wi-Fi, or use Phone hotspot.")
                     } else {
+                        advertisePeerServer(srv, token)
                         _status.value = ShareStatus.Ready(mode, url(ip, srv.port, token), srv.port, token)
                     }
                 }
@@ -80,6 +109,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                             viewModelScope.launch {
                                 val ip = waitForHotspotIp()
                                 if (_status.value !is ShareStatus.Starting) return@launch // stopped meanwhile
+                                advertisePeerServer(srv, token)
                                 // Keep the hotspot running even if the address is unknown:
                                 // the user can read it on the iPhone (Wi-Fi › (i) › Router).
                                 _status.value = ShareStatus.Ready(
@@ -106,9 +136,88 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     fun stop() {
         hotspot?.stop()
         hotspot = null
+        pendingRequestsJob?.cancel()
+        pendingRequestsJob = null
+        peerDiscovery?.stop()
+        peerDiscovery = null
         server?.stop()
         server = null
+        _nearbyPeers.value = emptyList()
+        _isDiscoveringPeers.value = false
+        _isSendingToPeer.value = false
+        _pendingPeerRequests.value = emptyList()
+        _peerMessage.value = null
         _status.value = ShareStatus.Idle
+    }
+
+    fun discoverPeers() {
+        _peerMessage.value = null
+        val discovery = peerDiscovery
+        if (discovery == null) {
+            _peerMessage.value = "Start sharing on this phone before finding nearby devices."
+            return
+        }
+        _isDiscoveringPeers.value = true
+        discovery.discover(
+            onChanged = { _nearbyPeers.value = it },
+            onError = { code ->
+                _isDiscoveringPeers.value = false
+                _peerMessage.value = "Nearby discovery failed (code $code)."
+            },
+        )
+    }
+
+    fun stopDiscoveringPeers() {
+        peerDiscovery?.stopDiscovery()
+        _isDiscoveringPeers.value = false
+        _nearbyPeers.value = emptyList()
+    }
+
+    fun sendToPeer(peer: PeerDevice) {
+        if (_isSendingToPeer.value) return
+        val files = store.outgoing.value
+        if (files.isEmpty()) {
+            _peerMessage.value = "Add files or a folder before sending."
+            return
+        }
+        _isSendingToPeer.value = true
+        _peerMessage.value = "Waiting for ${peer.name} to approve ${files.size} file(s)…"
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    PeerClient(getApplication()).sendFiles(peer, deviceName(), files)
+                }
+                _peerMessage.value = "Sent ${files.size} file(s) to ${peer.name}."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _peerMessage.value = e.message ?: "Could not send files to ${peer.name}."
+            } finally {
+                _isSendingToPeer.value = false
+            }
+        }
+    }
+
+    fun decidePeerRequest(requestId: String, accepted: Boolean) {
+        val currentServer = server ?: return
+        currentServer.decidePeerRequest(requestId, accepted)
+        if (!accepted) _peerMessage.value = "Transfer declined."
+    }
+
+    fun clearPeerMessage() {
+        _peerMessage.value = null
+    }
+
+    fun addOutgoingFolder(uri: Uri, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { store.addOutgoingFolder(uri) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError("Could not read that folder: ${e.message ?: "access denied"}")
+            }
+        }
     }
 
     fun showError(message: String) {
@@ -117,6 +226,12 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun fail(message: String) = showError(message)
+
+    private fun advertisePeerServer(server: LocalHttpServer, token: String) {
+        peerDiscovery?.advertise(server.port, token, deviceName()) { code ->
+            _peerMessage.value = "Could not advertise this phone nearby (code $code)."
+        }
+    }
 
     /** The hotspot interface can take a moment to get its IP address. */
     private suspend fun waitForHotspotIp(): String? {

@@ -20,8 +20,15 @@ Offline file sharing from Android to iPhone, iPad and Mac. Nothing is installed 
 **Same Wi-Fi mode:** both devices are on the same router; only QR 2 is used. On MacBook, open the displayed address in Safari or use **Share link**. Traffic stays on the local network.
 It doesn't work on networks with "client isolation" (many hotel and office networks).
 
+## Android app-to-app
+1. On both Android phones, open Air Share and start sharing. Put them on the same Wi-Fi, or start **Phone hotspot** on one phone and connect the other phone to it; the connected phone can start with **Same Wi-Fi**.
+2. On the sending phone, add files or choose **Add a folder**, then tap **Find nearby Air Share apps** and **Send** next to the receiving phone.
+3. On the receiving phone, approve the incoming transfer. Files are saved under the usual `LocalShare` media folders; files selected from a folder keep their folder path.
+
+Both apps must remain open and on the same local network. No browser is involved. Discovery may be blocked by Wi-Fi client isolation.
+
 ## Where files go
-- On Android: `Pictures/LocalShare`, `Movies/LocalShare`, `Download/LocalShare`
+- On Android: `Pictures/LocalShare`, `Movies/LocalShare`, `Download/LocalShare` (app-to-app folder transfers retain subfolders below these locations)
 - On iPhone: **Files › Downloads**. For the Photos app: tap **View**, press and hold the image, then **Save to Photos**.
 
 ## Troubleshooting

@@ -15,7 +15,6 @@ object NetworkUtils {
         for (network in cm.allNetworks) {
             val caps = cm.getNetworkCapabilities(network) ?: continue
             if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
             val lp = cm.getLinkProperties(network) ?: continue
             lp.linkAddresses
                 .map { it.address }

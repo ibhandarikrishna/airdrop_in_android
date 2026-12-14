@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +73,8 @@ import com.localshare.app.ShareStatus
 import com.localshare.app.ShareViewModel
 import com.localshare.app.data.IncomingFile
 import com.localshare.app.data.OutgoingFile
+import com.localshare.app.net.PeerDevice
+import com.localshare.app.net.PeerTransferRequest
 
 @Composable
 fun AppScreen(vm: ShareViewModel) {
@@ -79,6 +82,11 @@ fun AppScreen(vm: ShareViewModel) {
     val status by vm.status.collectAsStateWithLifecycle()
     val outgoing by vm.store.outgoing.collectAsStateWithLifecycle()
     val incoming by vm.store.incoming.collectAsStateWithLifecycle()
+    val nearbyPeers by vm.nearbyPeers.collectAsStateWithLifecycle()
+    val isDiscoveringPeers by vm.isDiscoveringPeers.collectAsStateWithLifecycle()
+    val isSendingToPeer by vm.isSendingToPeer.collectAsStateWithLifecycle()
+    val pendingPeerRequests by vm.pendingPeerRequests.collectAsStateWithLifecycle()
+    val peerMessage by vm.peerMessage.collectAsStateWithLifecycle()
     var selectedTransferTab by rememberSaveable { mutableIntStateOf(0) }
 
     // --- permission for the local-only hotspot ---
@@ -113,6 +121,28 @@ fun AppScreen(vm: ShareViewModel) {
             }
         }
         vm.store.addOutgoing(uris)
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                vm.addOutgoingFolder(uri) { message ->
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    "Could not read that folder: ${e.message ?: "access denied"}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
     }
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
@@ -154,6 +184,22 @@ fun AppScreen(vm: ShareViewModel) {
                     onStartWifi = { vm.start(ShareMode.WIFI) },
                     onStop = vm::stop,
                 )
+            }
+
+            if (status is ShareStatus.Ready) {
+                item {
+                    PeerConnectionCard(
+                        peers = nearbyPeers,
+                        outgoingCount = outgoing.size,
+                        isDiscovering = isDiscoveringPeers,
+                        isSending = isSendingToPeer,
+                        message = peerMessage,
+                        onDiscover = vm::discoverPeers,
+                        onStopDiscovering = vm::stopDiscoveringPeers,
+                        onSend = vm::sendToPeer,
+                        onClearMessage = vm::clearPeerMessage,
+                    )
+                }
             }
 
             item {
@@ -204,6 +250,11 @@ fun AppScreen(vm: ShareViewModel) {
                                     shape = RoundedCornerShape(14.dp),
                                 ) { Text("Add files") }
                             }
+                            OutlinedButton(
+                                onClick = { folderPicker.launch(null) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) { Text("Add a folder") }
                             if (outgoing.isEmpty()) {
                                 Text(
                                     "Or choose Air Share from your Gallery or Files share menu.",
@@ -212,6 +263,7 @@ fun AppScreen(vm: ShareViewModel) {
                                 )
                             }
                         }
+
                     }
                 }
                 items(outgoing, key = { "out-" + it.id }) { file ->
@@ -252,6 +304,13 @@ fun AppScreen(vm: ShareViewModel) {
                 }
             }
         }
+    }
+    pendingPeerRequests.firstOrNull()?.let { request ->
+        PeerApprovalDialog(
+            request = request,
+            onApprove = { vm.decidePeerRequest(request.id, true) },
+            onDecline = { vm.decidePeerRequest(request.id, false) },
+        )
     }
 }
 
@@ -332,12 +391,12 @@ private fun ConnectionCard(
                         }
                     }
                     Text(
-                        "Create a local link",
+                        "Start local sharing",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "Choose how the other device connects.",
+                        "Choose how this phone and the other device connect.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -377,6 +436,126 @@ private fun ConnectionCard(
             }
         }
     }
+}
+
+@Composable
+private fun PeerConnectionCard(
+    peers: List<PeerDevice>,
+    outgoingCount: Int,
+    isDiscovering: Boolean,
+    isSending: Boolean,
+    message: String?,
+    onDiscover: () -> Unit,
+    onStopDiscovering: () -> Unit,
+    onSend: (PeerDevice) -> Unit,
+    onClearMessage: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Connect to another Air Share app", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Both phones need Air Share open and sharing active on the same Wi-Fi. Or start Phone hotspot on either phone, join it from the other phone, then choose Same Wi-Fi there. No browser is needed.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (isDiscovering) {
+                OutlinedButton(
+                    onClick = onStopDiscovering,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("Stop finding devices") }
+            } else {
+                Button(
+                    onClick = onDiscover,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("Find nearby Air Share apps") }
+            }
+            if (isDiscovering && peers.isEmpty()) {
+                Text(
+                    "Searching on the local network…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            peers.forEach { peer ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(peer.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(peer.host, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(
+                        onClick = { onSend(peer) },
+                        enabled = outgoingCount > 0 && !isSending,
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text(if (isSending) "Sending…" else "Send") }
+                }
+            }
+            if (message != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        message,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = onClearMessage) { Text("Dismiss") }
+                }
+            }
+            if (isDiscovering && peers.isNotEmpty() && outgoingCount == 0) {
+                Text(
+                    "Add files or a folder before sending.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PeerApprovalDialog(
+    request: PeerTransferRequest,
+    onApprove: () -> Unit,
+    onDecline: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDecline,
+        title = { Text("Receive files from ${request.sender}?") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 300.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("${request.files.size} file(s):")
+                LazyColumn {
+                    items(request.files, key = { it.id }) { file ->
+                        Text(
+                            if (file.folder.isBlank()) file.name else "${file.folder}/${file.name}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onApprove) { Text("Receive") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDecline) { Text("Decline") }
+        },
+    )
 }
 
 @Composable
@@ -622,6 +801,15 @@ private fun OutgoingRow(file: OutgoingFile, context: Context, onRemove: () -> Un
             FileTypeMark(fileMark(file.mime))
             Column(Modifier.weight(1f)) {
                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                if (file.folderPath.isNotEmpty()) {
+                    Text(
+                        file.folderPath,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Text(
                     size(context, file.size),
                     style = MaterialTheme.typography.bodyMedium,
@@ -653,6 +841,15 @@ private fun IncomingRow(file: IncomingFile, context: Context) {
             FileTypeMark(fileMark(file.mime))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                if (file.folderPath.isNotEmpty()) {
+                    Text(
+                        file.folderPath,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 when {
                     file.failed -> Text(
                         "Transfer failed",
