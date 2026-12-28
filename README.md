@@ -27,6 +27,7 @@ For step-by-step use and troubleshooting, see [setup-guide-2026-12-09.md](setup-
 - **Android → iPhone, iPad or Mac:** pick files in the app, or share them from Gallery or Files with *Share → Air Share*. The other device scans a QR code and downloads them in Safari.
 - **iPhone, iPad or Mac → Android:** upload photos, videos or any file from the browser page. They're saved on the phone.
 - **Android → Android:** the receiving phone scans the sender's QR code, then files sync automatically both ways, just like the browser page.
+- **Download all:** one button on the browser page saves every shared file as a single ZIP. It skips files that device already downloaded, and anything that failed is included the next time you tap it.
 - **Original quality:** photos, videos and music are sent byte-for-byte, with no re-encoding. The app uses the document picker rather than the photo picker, so it gets the original file.
 - **Original file names and extensions:** names are read from Android's `DISPLAY_NAME`. When a name has no extension, one is added based on the file type.
 - **Whole folders:** add a folder, and its subfolders are kept on the receiving side.
@@ -57,7 +58,7 @@ flowchart LR
    - downloads new files the sender shares;
    - uploads any files added on the receiving phone.
 
-   Each file transfers once. When the sender stops sharing, the receiver disconnects.
+   Each file transfers once. If the sender stops sharing, the receiver keeps showing "Reconnecting" until you tap **Disconnect**.
 
 ## Using the app
 | I want to… | Do this |
@@ -120,8 +121,7 @@ airdrop_in_android/
             │   ├── RemoteClient.kt      ← app-to-app client (talks to another phone's server like a browser)
             │   ├── HotspotController.kt ← starts/stops Android's local-only hotspot
             │   ├── NetworkUtils.kt      ← finds the phone's Wi-Fi / hotspot IP address
-            │   ├── PeerTransfer.kt      ← PeerDevice and push-request data classes
-            │   └── PeerClient.kt        ← older push-style client (currently unused)
+            │   └── PeerDevice.kt        ← address and code of another phone
             └── ui/
                 ├── AppScreen.kt      ← the whole Compose UI (share, QR pass, Send/Receive, dialogs)
                 ├── IosComponents.kt  ← iOS-style parts: grouped cells, buttons, segmented control, pairing pass
@@ -157,11 +157,11 @@ All routes except `/` need `?k=<CODE>`. The code isn't case-sensitive.
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/` or `/index.html` | The browser page |
-| GET | `/api/info` | `{device, files:[{id, name, size, mime, folder}], free}` — files shared from this phone, and how many bytes it can still receive |
+| GET | `/api/info` | `{device, files:[{id, name, size, mime, folder}], free}` — files shared from this phone, and how many bytes it can still receive. Downloads requested with `&batch=<id>` can be checked with `&batches=<id>,<id>`. |
 | GET | `/dl/{id}` | Download a file (original bytes). `&inline=1` shows images and videos in the browser. Supports `Range` requests when the file size is known, which Safari needs to play video. |
+| GET | `/zip?ids=1,2,3` | Several files as one uncompressed ZIP, used by **Download all**. |
 | GET | `/thumb/{id}` | Small preview of a shared photo. |
 | POST | `/up?name=&folder=` | Upload a file. The raw body needs `Content-Length`. Returns 507 if the phone is out of space. |
-| POST / GET | `/peer/requests…` | Older push transfers. They're approved only on the phone's screen. |
 
 ## Where files are saved
 - **On Android:**
@@ -170,7 +170,7 @@ All routes except `/` need `?k=<CODE>`. The code isn't case-sensitive.
   - everything else goes to `Download/LocalShare`.
 
   Subfolders are kept for folder transfers.
-- **On iPhone:** **Files › Downloads**. To put a photo in Photos, tap **View**, long-press the image, then **Save to Photos**.
+- **On iPhone:** **Files › Downloads**. **Download all** saves a ZIP there; tap it to unpack it. To put a photo in Photos, tap **View**, long-press the image, then **Save to Photos**.
 - **On Mac:** the browser's Downloads folder.
 
 ## Permissions
@@ -197,7 +197,6 @@ Air Share runs a small web server on the phone while sharing is on. These protec
 ### Phone-to-phone connections need your confirmation
 - When you scan another phone's QR code, the app checks that it points to a phone on your local network, never an internet address or this phone itself. Then it asks **"Connect to this phone?"** before it exchanges any file.
 - The app doesn't follow redirects, and it limits the size of the file list it accepts from the other phone.
-- Older "push" transfers can only be approved on the receiving phone's screen, never over the network. At most 20 can be waiting at once.
 
 ### Received files can't harm the phone
 - **Safe file names.** Names are cleaned: path parts (`../`), control characters, and invisible direction-changing characters are removed. Those characters could make `photo‮gpj.apk` look like a photo.
@@ -208,7 +207,6 @@ Air Share runs a small web server on the phone while sharing is on. These protec
 ### The server can't be overloaded
 - At most 32 connections at once.
 - Request headers must arrive within 15 seconds and be no bigger than 16 KB.
-- Request bodies and chunk headers have size limits.
 - Error logs don't include file names or codes.
 
 ### What it doesn't protect against
@@ -220,4 +218,5 @@ Air Share runs a small web server on the phone while sharing is on. These protec
 - **Plain HTTP**, so Safari's Share sheet (Web Share API, which needs HTTPS) isn't available. Save photos with a long-press instead.
 - **Not real AirDrop.** Android apps can't use Apple's AWDL Wi-Fi link, so devices need the same Wi-Fi or the phone's hotspot.
 - **Wi-Fi "client isolation"** blocks Same Wi-Fi mode. This is common on hotel, office and public networks; use Phone hotspot instead.
+- **Choosing many photos on an iPhone is slow to start.** After you tap Done, Safari prepares the photos one by one (converting them or fetching them from iCloud if needed), and the picker can look frozen until all are ready. Wait, or choose about 10 at a time.
 - **Mobile data can get in the way.** An Android phone joined to the hotspot may send its browser traffic over mobile data instead. Turn mobile data off if the page won't load. The Air Share app itself uses the Wi-Fi directly.

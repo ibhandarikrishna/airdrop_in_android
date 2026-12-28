@@ -13,7 +13,6 @@ import com.localshare.app.net.HotspotController
 import com.localshare.app.net.LocalHttpServer
 import com.localshare.app.net.NetworkUtils
 import com.localshare.app.net.PeerDevice
-import com.localshare.app.net.PeerTransferRequest
 import com.localshare.app.net.RemoteClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,9 +72,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     /** A scanned phone waiting for the user to confirm before any file is exchanged. */
     val pendingConnection: StateFlow<PeerDevice?> = _pendingConnection.asStateFlow()
 
-    private val _pendingPeerRequests = MutableStateFlow<List<PeerTransferRequest>>(emptyList())
-    val pendingPeerRequests: StateFlow<List<PeerTransferRequest>> = _pendingPeerRequests.asStateFlow()
-
     private val _peerMessage = MutableStateFlow<String?>(null)
     val peerMessage: StateFlow<String?> = _peerMessage.asStateFlow()
 
@@ -83,7 +79,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private var hotspot: HotspotController? = null
     private var remoteJob: Job? = null
     private var remoteClient: RemoteClient? = null
-    private var pendingRequestsJob: Job? = null
 
     fun start(mode: ShareMode) {
         val s = _status.value
@@ -100,9 +95,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             server = srv
-            pendingRequestsJob = viewModelScope.launch {
-                srv.pendingPeerRequests.collect { _pendingPeerRequests.value = it }
-            }
 
             when (mode) {
                 ShareMode.WIFI -> {
@@ -148,11 +140,8 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     fun stop() {
         hotspot?.stop()
         hotspot = null
-        pendingRequestsJob?.cancel()
-        pendingRequestsJob = null
         server?.stop()
         server = null
-        _pendingPeerRequests.value = emptyList()
         _peerMessage.value = null
         _status.value = ShareStatus.Idle
     }
@@ -304,12 +293,6 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         remoteClient?.let { client -> thread(name = "remote-close") { client.close() } }
         remoteClient = null
         _remote.value = null
-    }
-
-    fun decidePeerRequest(requestId: String, accepted: Boolean) {
-        val currentServer = server ?: return
-        currentServer.decidePeerRequest(requestId, accepted)
-        if (!accepted) _peerMessage.value = "Transfer declined."
     }
 
     fun clearPeerMessage() {

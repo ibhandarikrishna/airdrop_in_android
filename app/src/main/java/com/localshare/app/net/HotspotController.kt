@@ -17,6 +17,9 @@ class HotspotController(context: Context) {
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
 
+    // Android may answer a start request after stop(). All callbacks and stop() run on the main thread.
+    private var cancelled = false
+
     data class Credentials(val ssid: String, val password: String?)
 
     @SuppressLint("MissingPermission") // checked by the UI before calling
@@ -31,16 +34,21 @@ class HotspotController(context: Context) {
         try {
             wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(r: WifiManager.LocalOnlyHotspotReservation) {
+                    if (cancelled) {
+                        r.close()
+                        return
+                    }
                     reservation = r
                     started(readCredentials(r))
                 }
 
                 override fun onStopped() {
                     reservation = null
-                    stopped()
+                    if (!cancelled) stopped()
                 }
 
                 override fun onFailed(reason: Int) {
+                    if (cancelled) return
                     failed(
                         when (reason) {
                             ERROR_INCOMPATIBLE_MODE ->
@@ -62,6 +70,7 @@ class HotspotController(context: Context) {
     }
 
     fun stop() {
+        cancelled = true
         reservation?.close()
         reservation = null
     }

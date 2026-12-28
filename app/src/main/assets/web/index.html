@@ -99,6 +99,7 @@
   .btn.big { width: 100%; }
   .btn.small { min-height: 44px; padding: 8px 14px; border-radius: 999px; font-size: 15px; }
   .btn:focus-within, a.btn:focus-visible, button.btn:focus-visible { outline: 2px solid var(--tint); outline-offset: 3px; }
+  .btn:disabled { opacity: .55; cursor: default; transform: none; }
   .file-input {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
     overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap;
@@ -108,6 +109,9 @@
 
   /* Lists with inset separators */
   .list { list-style: none; margin: 0; padding: 0; }
+  #download-note { margin: 10px 4px 0; font-size: 13px; line-height: 18px; }
+  #download-note:empty { display: none; }
+  #download-box:not([hidden]) ~ #files { border-top: .5px solid var(--sep); }
   #uploads:not(:empty) { border-top: .5px solid var(--sep); }
   .row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 10px 16px; }
   .row + .row::before {
@@ -216,17 +220,23 @@
       </div>
       <ul id="uploads" class="list"></ul>
     </div>
+    <p id="ios-hint" class="footer" hidden>Sending many photos? After you tap Done, your device prepares them one by one, so the photo picker can look frozen. Wait for it to close, or choose about 10 at a time. You can add more while others are sending.</p>
     <p id="media-picker-hint" class="footer">On Android, if a photo or video arrives smaller than expected, use the file browser above and select the original file.</p>
   </section>
 
   <section id="receive-panel" class="section" role="tabpanel" aria-labelledby="tab-receive" tabindex="0" hidden>
     <h2 class="group-header">Get from Android</h2>
     <div class="group">
+      <div id="download-box" class="group-body" hidden>
+        <button id="download-all" class="btn primary big" type="button">Download all</button>
+        <p id="download-note" class="muted" role="status"></p>
+      </div>
       <p id="empty" class="empty-state">No files yet</p>
       <ul id="files" class="list"></ul>
     </div>
     <p class="footer">
       Add files in the Air Share app on the Android phone and they appear here.
+      <b>Download all</b> saves them as one ZIP file and skips files you already downloaded. Open the ZIP to see the files.
       iPhone: <b>Save</b> puts the file in <b>Files › Downloads</b>.
       To add a photo to the Photos app, tap <b>View</b>, then press and hold the picture and choose <b>Save to Photos</b>.
     </p>
@@ -243,6 +253,10 @@
     $("media-picker-label").textContent = "Choose original files";
     $("file-picker-choice").hidden = true;
     $("media-picker-hint").textContent = "Select the original photo or video in your file browser.";
+  }
+  // Safari only hands over the photos once all of them are ready, so the page can't show progress before that.
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
+    $("ios-hint").hidden = false;
   }
   var transferTabs = [
     { button: $("tab-send"), panel: $("send-panel") },
@@ -303,7 +317,7 @@
   // ---------- files shared by Android ----------
   var lastSig = "", freeBytes = null;
   function refresh() {
-    fetch("/api/info" + q(), { cache: "no-store" })
+    fetch("/api/info" + q("&batches=" + Object.keys(batches).join(",")), { cache: "no-store" })
       .then(function (r) {
         if (r.status === 403) {
           // Wrong or expired code: stop polling so an old tab doesn't trip the phone's lockout.
@@ -325,6 +339,7 @@
         if ($("transfer-tabs").hidden) {
           // First successful connect: show the tabs once. Later polls must not undo the user's tab choice.
           $("transfer-tabs").hidden = false;
+          loadSaved();
           selectTransferTab(0, false);
         }
         $("bad").hidden = true;
@@ -332,6 +347,8 @@
         freeBytes = typeof d.free === "number" ? d.free : null;
         var sig = JSON.stringify(d.files);
         if (sig !== lastSig) { lastSig = sig; render(d.files); }
+        applyReport(d.batches || {});
+        updateDownloads();
         if (pollTimer === null) pollTimer = setInterval(refresh, 3000);
       })
       .catch(function () {
@@ -345,7 +362,112 @@
   }
   var pollTimer = null;
 
+  // ---------- downloads ----------
+  // The page can't see whether a download finished, so each one gets an id and the phone reports the result.
+  var MAX_ZIP_FILES = 500;
+  var shared = [], rowStatus = {}, batches = {}, saved = {}, broken = {}, zipFailed = false;
+
+  function loadSaved() {
+    try {
+      var s = JSON.parse(localStorage.getItem("airshare-saved"));
+      if (s && s.k === k) saved = s.ids;
+    } catch (e) { /* storage is off: only remembered until the page is closed */ }
+  }
+  function storeSaved() {
+    try { localStorage.setItem("airshare-saved", JSON.stringify({ k: k, ids: saved })); } catch (e) { /* see above */ }
+  }
+  function track(ids, all) {
+    var id = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    batches[id] = { ids: ids, all: all, since: Date.now(), state: "starting", sent: 0 };
+    return id;
+  }
+  function isActive(b) { return b.state === "starting" || b.state === "sending"; }
+
+  function applyReport(report) {
+    var now = Date.now();
+    Object.keys(batches).forEach(function (id) {
+      var b = batches[id], r = report[id];
+      if (r) {
+        b.state = r.state;
+        b.sent = r.sent;
+        r.broken.forEach(function (x) { broken[x] = true; });
+      } else if (now - b.since > 15000) {
+        b.state = "failed";
+      }
+      if (b.state === "done") {
+        r.ids.forEach(function (x) { saved[x] = true; delete broken[x]; });
+        storeSaved();
+        if (b.all) zipFailed = false;
+        delete batches[id];
+      } else if (b.state === "failed") {
+        // Keep watching for a while: some browsers drop the first request and download with a second one.
+        if (b.all && !b.reported) { b.reported = true; zipFailed = true; }
+        if (now - b.since > 600000) delete batches[id];
+      }
+    });
+  }
+
+  /** Files to get next: everything not downloaded yet. Unreadable files wait so they can't block the others. */
+  function filesToGet() {
+    var busyIds = {};
+    Object.keys(batches).forEach(function (id) {
+      if (isActive(batches[id])) batches[id].ids.forEach(function (x) { busyIds[x] = true; });
+    });
+    var open = shared.filter(function (f) { return !saved[f.id] && !busyIds[f.id]; });
+    var good = open.filter(function (f) { return !broken[f.id]; });
+    return (good.length ? good : open).slice(0, MAX_ZIP_FILES).map(function (f) { return f.id; });
+  }
+
+  function updateDownloads() {
+    shared.forEach(function (f) {
+      var s = rowStatus[f.id];
+      s.className = saved[f.id] ? "ok" : "bad";
+      s.textContent = saved[f.id] ? "Downloaded ✓" : broken[f.id] ? "Couldn't be read on the phone" : "";
+    });
+    var button = $("download-all"), note = $("download-note");
+    var left = shared.filter(function (f) { return !saved[f.id]; }).length;
+    var todo = filesToGet();
+    var current = Object.keys(batches).map(function (id) { return batches[id]; })
+      .filter(function (b) { return b.all && isActive(b); })[0];
+    var noteText = "";
+    $("download-box").hidden = shared.length < 2;
+    button.disabled = !!current || (left > 0 && todo.length === 0);
+    button.classList.toggle("primary", left > 0);
+    if (current) {
+      button.textContent = "Downloading… " + current.sent + " of " + current.ids.length;
+    } else if (left === 0) {
+      button.textContent = "Download all again";
+      noteText = "You already have all " + shared.length + " files.";
+    } else if (todo.length === 0) {
+      button.textContent = "Downloading…";
+    } else if (zipFailed) {
+      button.textContent = "Try again (" + todo.length + ")";
+      noteText = "The last download didn't finish. Files you already have are skipped.";
+    } else if (left === shared.length) {
+      button.textContent = "Download all (" + todo.length + ")";
+    } else {
+      button.textContent = "Download " + todo.length + " remaining";
+      noteText = "Files you already have are skipped.";
+    }
+    if (note.textContent !== noteText) note.textContent = noteText;
+  }
+
+  $("download-all").addEventListener("click", function () {
+    var ids = filesToGet();
+    if (!ids.length) ids = shared.slice(0, MAX_ZIP_FILES).map(function (f) { return f.id; });
+    zipFailed = false;
+    var a = el("a");
+    a.href = (ids.length === 1 ? "/dl/" + ids[0] + q() : "/zip" + q("&ids=" + ids.join(","))) + "&batch=" + track(ids, true);
+    a.setAttribute("download", "");
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    updateDownloads();
+  });
+
   function render(files) {
+    shared = files;
+    rowStatus = {};
     var ul = $("files");
     ul.textContent = "";
     $("empty").hidden = files.length > 0;
@@ -365,6 +487,7 @@
       info.appendChild(el("div", "name", f.name));
       if (f.folder) info.appendChild(el("div", "muted", f.folder));
       info.appendChild(el("div", "muted", fmt(f.size)));
+      rowStatus[f.id] = info.appendChild(el("div"));
       li.appendChild(info);
 
       var actions = el("div", "actions");
@@ -377,6 +500,7 @@
       var a = el("a", "btn small primary", "Save");
       a.href = "/dl/" + f.id + q();
       a.setAttribute("download", f.name);
+      a.addEventListener("click", function () { a.href = "/dl/" + f.id + q("&batch=" + track([f.id], false)); });
       actions.appendChild(a);
       li.appendChild(actions);
       ul.appendChild(li);

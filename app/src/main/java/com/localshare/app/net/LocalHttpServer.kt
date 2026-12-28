@@ -12,7 +12,6 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
-import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -23,12 +22,17 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Collections
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 
 /**
@@ -37,6 +41,7 @@ import kotlin.concurrent.thread
  *   GET  /api/info?k=      -> device name + list of files shared from Android
  *   GET  /dl/{id}?k=       -> download one file   (&inline=1 to view in browser)
  *   GET  /thumb/{id}?k=    -> small preview of a shared photo
+ *   GET  /zip?k=&ids=      -> several files in one ZIP ("Download all")
  *   POST /up?k=&name=&folder= -> raw file body upload (iPhone/Mac/other phone -> this phone)
  * API calls must carry the random session token `k` from the QR code or the typed access code.
  * One request per connection (Connection: close) keeps it simple and robust.
@@ -55,11 +60,20 @@ class LocalHttpServer(
     private val failedAttempts = ConcurrentHashMap<String, Attempts>()
     private val tokenBytes = token.uppercase().toByteArray(Charsets.UTF_8)
     @Volatile private var running = false
-    private val peerRequests = ConcurrentHashMap<String, PeerTransferRequest>()
-    private val peerDecisions = ConcurrentHashMap<String, String>()
-    private val receivedPeerFiles = ConcurrentHashMap.newKeySet<String>()
-    private val _pendingPeerRequests = MutableStateFlow<List<PeerTransferRequest>>(emptyList())
-    val pendingPeerRequests: StateFlow<List<PeerTransferRequest>> = _pendingPeerRequests
+
+    /** One download the page asked to track with `&batch=`. A browser may request the same download twice. */
+    private class Delivery {
+        val running = AtomicInteger(0)
+        val broken: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        @Volatile var sent = 0
+        @Volatile var delivered: List<String>? = null
+    }
+
+    private val deliveries: MutableMap<String, Delivery> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Delivery>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Delivery>) = size > MAX_DELIVERIES
+        },
+    )
 
     private val indexHtml: ByteArray by lazy {
         context.assets.open("web/index.html").use { it.readBytes() }
@@ -123,14 +137,6 @@ class LocalHttpServer(
         pool.shutdownNow()
     }
 
-    fun decidePeerRequest(id: String, accepted: Boolean): Boolean {
-        if (!peerRequests.containsKey(id)) return false
-        val decision = if (accepted) "accepted" else "rejected"
-        if (peerDecisions.putIfAbsent(id, decision) != null) return false
-        publishPeerRequests()
-        return true
-    }
-
     // ------------------------------------------------------------------
 
     private class Request(
@@ -138,7 +144,10 @@ class LocalHttpServer(
         val path: String,
         val query: Map<String, String>,
         val headers: Map<String, String>,
-    )
+    ) {
+        var delivery: Delivery? = null
+        var sentIds: List<String> = emptyList()
+    }
 
     private fun handle(socket: Socket) {
         socket.use { s ->
@@ -150,15 +159,30 @@ class LocalHttpServer(
                 try {
                     route(req, s.inetAddress, input, out)
                     out.flush()
+                    req.delivery?.let { if (req.sentIds.isNotEmpty() && wasReceived(s, input)) it.delivered = req.sentIds }
                 } catch (e: StorageFullException) {
                     sendText(out, 507, "Not enough free space on the phone")
                     out.flush()
                     drain(s, input)
+                } finally {
+                    req.delivery?.running?.decrementAndGet()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Request failed: ${e.javaClass.simpleName}")
             }
         }
+    }
+
+    /**
+     * Written data may still be waiting in buffers, so a finished write doesn't prove the file arrived.
+     * A browser closes the connection normally once it has everything, and resets it when it gave up earlier.
+     */
+    private fun wasReceived(socket: Socket, input: InputStream): Boolean = try {
+        socket.shutdownOutput()
+        socket.soTimeout = RECEIPT_TIMEOUT_MS
+        input.read() < 0
+    } catch (e: IOException) {
+        false
     }
 
     /** Closing with unread upload data resets the connection, and the sender may never see the response. */
@@ -182,22 +206,17 @@ class LocalHttpServer(
             !checkToken(req.query["k"], remote) ->
                 sendJson(out, 403, JSONObject().put("error", "bad_token"))
 
-            req.method == "GET" && req.path == "/api/info" -> sendJson(out, 200, info())
+            req.method == "GET" && req.path == "/api/info" -> sendJson(out, 200, info(req))
 
-            req.method == "GET" && req.path == "/peer/requests" -> sendJson(out, 200, pendingRequestsJson())
-
-            req.method == "POST" && req.path == "/peer/requests" -> receivePeerRequest(req, input, out)
-
-            // Approving a push is only possible from this phone's screen (decidePeerRequest), never over HTTP.
-
-            req.method == "GET" && req.path.matches(Regex("""/peer/requests/[^/]+/status""")) ->
-                peerRequestStatus(req.path, out)
-
-            req.method == "POST" && req.path.matches(Regex("""/peer/requests/[^/]+/files/[^/]+""")) ->
-                receivePeerFile(req, input, out)
-
-            req.method == "GET" && req.path.startsWith("/dl/") ->
+            req.method == "GET" && req.path.startsWith("/dl/") -> {
+                trackDelivery(req)
                 serveDownload(req, out)
+            }
+
+            req.method == "GET" && req.path == "/zip" -> {
+                trackDelivery(req)
+                serveZip(req, out)
+            }
 
             req.method == "GET" && req.path.startsWith("/thumb/") ->
                 serveThumbnail(req.path.removePrefix("/thumb/"), out)
@@ -208,7 +227,32 @@ class LocalHttpServer(
         }
     }
 
-    private fun info(): JSONObject {
+    private fun trackDelivery(req: Request) {
+        val id = req.query["batch"]?.takeIf { it.matches(Regex("[a-z0-9]{8,40}")) } ?: return
+        val delivery = synchronized(deliveries) { deliveries.getOrPut(id) { Delivery() } }
+        delivery.running.incrementAndGet()
+        req.delivery = delivery
+    }
+
+    private fun deliveryReport(ids: List<String>): JSONObject {
+        val report = JSONObject()
+        ids.forEach { id ->
+            val delivery = deliveries[id] ?: return@forEach
+            val delivered = delivery.delivered
+            val state = if (delivered != null) "done" else if (delivery.running.get() > 0) "sending" else "failed"
+            report.put(
+                id,
+                JSONObject()
+                    .put("state", state)
+                    .put("sent", delivery.sent)
+                    .put("ids", JSONArray(delivered.orEmpty()))
+                    .put("broken", JSONArray(delivery.broken.toList())),
+            )
+        }
+        return report
+    }
+
+    private fun info(req: Request): JSONObject {
         val files = JSONArray()
         store.outgoing.value.forEach { f ->
             files.put(
@@ -221,176 +265,7 @@ class LocalHttpServer(
             )
         }
         return JSONObject().put("device", deviceName).put("files", files).put("free", store.availableSpace())
-    }
-
-    private fun receivePeerRequest(req: Request, input: InputStream, out: OutputStream) {
-        val body = readJsonBody(req, input) ?: return sendText(out, 400, "Invalid request")
-        val id = body.optString("id")
-        val sender = body.optString("sender").take(80)
-        val filesJson = body.optJSONArray("files")
-        if (!id.matches(Regex("""[A-Za-z0-9-]{1,80}""")) || sender.isBlank() ||
-            filesJson == null || filesJson.length() !in 1..500
-        ) return sendText(out, 400, "Invalid transfer request")
-
-        val files = (0 until filesJson.length()).mapNotNull { index ->
-            val item = filesJson.optJSONObject(index) ?: return@mapNotNull null
-            val fileId = item.optString("id")
-            val name = item.optString("name")
-            val size = item.optLong("size", -1)
-            val mime = item.optString("mime", "application/octet-stream")
-            if (fileId.isBlank() || name.isBlank() || size < -1) null
-            else PeerFile(fileId, TransferStore.sanitizeName(name), size, mime, item.optString("folder"))
-        }
-        if (files.size != filesJson.length() || files.map { it.id }.distinct().size != files.size) {
-            return sendText(out, 400, "Invalid file list")
-        }
-        val request = PeerTransferRequest(id, sender, files)
-        if (_pendingPeerRequests.value.size >= MAX_PEER_REQUESTS) return sendText(out, 429, "Too many pending requests")
-        if (peerRequests.putIfAbsent(id, request) != null) return sendText(out, 409, "Request already exists")
-        publishPeerRequests()
-        sendJson(out, 202, JSONObject().put("ok", true))
-    }
-
-    private fun peerRequestStatus(path: String, out: OutputStream) {
-        val id = path.removePrefix("/peer/requests/").removeSuffix("/status")
-        val decision = peerDecisions[id] ?: if (peerRequests.containsKey(id)) "pending" else "unknown"
-        sendJson(out, if (decision == "unknown") 404 else 200, JSONObject().put("decision", decision))
-    }
-
-    private fun receivePeerFile(req: Request, input: InputStream, out: OutputStream) {
-        val parts = req.path.removePrefix("/peer/requests/").split('/')
-        if (parts.size != 3 || parts[1] != "files") return sendText(out, 400, "Invalid file request")
-        val request = peerRequests[parts[0]] ?: return sendText(out, 404, "Request not found")
-        if (peerDecisions[request.id] != "accepted") return sendText(out, 403, "Transfer not approved")
-        val file = request.files.firstOrNull { it.id == parts[2] }
-            ?: return sendText(out, 404, "File not requested")
-        val contentLength = req.headers["content-length"]?.toLongOrNull()
-        val isChunked = req.headers["transfer-encoding"].equals("chunked", ignoreCase = true)
-        if (contentLength != null && isChunked) return sendText(out, 400, "Ambiguous file length")
-        if (contentLength == null && !isChunked) return sendText(out, 411, "Content-Length required")
-        if (contentLength != null && contentLength < 0) return sendText(out, 400, "Invalid file size")
-        if (file.size >= 0 && contentLength != file.size) return sendText(out, 400, "File size changed")
-        val fileKey = "${request.id}:${file.id}"
-        if (!receivedPeerFiles.add(fileKey)) return sendText(out, 409, "File already received")
-        val saved = try {
-            store.saveIncoming(
-                file.name,
-                req.headers["content-type"]?.substringBefore(';')?.trim() ?: file.mime,
-                contentLength ?: -1L,
-                if (isChunked) ChunkedInputStream(input) else input,
-                decode(req.headers["x-airshare-folder"].orEmpty()),
-            )
-        } catch (e: Exception) {
-            receivedPeerFiles.remove(fileKey)
-            throw e
-        }
-        if (request.files.all { receivedPeerFiles.contains("${request.id}:${it.id}") }) {
-            peerRequests.remove(request.id)
-            peerDecisions.remove(request.id)
-            request.files.forEach { receivedPeerFiles.remove("${request.id}:${it.id}") }
-            publishPeerRequests()
-        }
-        sendJson(out, 200, JSONObject().put("ok", true).put("name", saved.name))
-    }
-
-    private fun pendingRequestsJson(): JSONObject {
-        val pending = JSONArray()
-        _pendingPeerRequests.value.forEach { request ->
-            val files = JSONArray()
-            request.files.forEach { file ->
-                files.put(
-                    JSONObject()
-                        .put("id", file.id)
-                        .put("name", file.name)
-                        .put("size", file.size)
-                        .put("mime", file.mime)
-                        .put("folder", file.folder)
-                )
-            }
-            pending.put(JSONObject().put("id", request.id).put("sender", request.sender).put("files", files))
-        }
-        return JSONObject().put("requests", pending)
-    }
-
-    private fun publishPeerRequests() {
-        _pendingPeerRequests.value = peerRequests.values
-            .filter { !peerDecisions.containsKey(it.id) }
-            .sortedBy { it.id }
-    }
-
-    private fun readJsonBody(req: Request, input: InputStream): JSONObject? {
-        val length = req.headers["content-length"]?.toIntOrNull() ?: return null
-        if (length !in 1..MAX_JSON_BYTES) return null
-        val bytes = ByteArray(length)
-        var offset = 0
-        while (offset < length) {
-            val count = input.read(bytes, offset, length - offset)
-            if (count < 0) return null
-            offset += count
-        }
-        return runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }.getOrNull()
-    }
-
-    private class ChunkedInputStream(private val source: InputStream) : InputStream() {
-        private var remaining = 0L
-        private var finished = false
-
-        override fun read(): Int {
-            beginChunk()
-            if (finished) return -1
-            val value = source.read()
-            if (value < 0) throw EOFException("Incomplete chunked request")
-            remaining--
-            if (remaining == 0L) consumeChunkEnding()
-            return value
-        }
-
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-            if (length == 0) return 0
-            beginChunk()
-            if (finished) return -1
-            val count = source.read(buffer, offset, minOf(length.toLong(), remaining).toInt())
-            if (count < 0) throw EOFException("Incomplete chunked request")
-            remaining -= count
-            if (remaining == 0L) consumeChunkEnding()
-            return count
-        }
-
-        private fun beginChunk() {
-            if (remaining > 0 || finished) return
-            val sizeText = readLine().substringBefore(';').trim()
-            val size = sizeText.toLongOrNull(16)
-                ?: throw IOException("Invalid chunk size")
-            if (size < 0) throw IOException("Invalid chunk size")
-            if (size == 0L) {
-                while (readLine().isNotEmpty()) Unit
-                finished = true
-            } else {
-                remaining = size
-            }
-        }
-
-        private fun consumeChunkEnding() {
-            if (source.read() != 13 || source.read() != 10) {
-                throw IOException("Invalid chunk ending")
-            }
-        }
-
-        private fun readLine(): String {
-            val line = ByteArrayOutputStream()
-            var previous = -1
-            while (line.size() <= MAX_CHUNK_LINE_BYTES) {
-                val current = source.read()
-                if (current < 0) throw EOFException("Incomplete chunked request")
-                if (previous == 13 && current == 10) {
-                    val bytes = line.toByteArray()
-                    return String(bytes, 0, bytes.size - 1, Charsets.US_ASCII)
-                }
-                line.write(current)
-                previous = current
-            }
-            throw IOException("Chunk header is too long")
-        }
+            .put("batches", deliveryReport(req.query["batches"].orEmpty().split(',').filter { it.isNotEmpty() }))
     }
 
     private fun serveDownload(req: Request, out: OutputStream) {
@@ -417,6 +292,7 @@ class LocalHttpServer(
                 headers["Transfer-Encoding"] = "chunked"
                 writeHead(out, 200, file.mime, null, headers)
                 src.copyChunked(out)
+                req.sentIds = listOf(file.id)
                 return
             }
             headers["Accept-Ranges"] = "bytes"
@@ -428,8 +304,62 @@ class LocalHttpServer(
             } else {
                 writeHead(out, 200, file.mime, file.size, headers)
                 src.copyExactly(out, file.size)
+                req.sentIds = listOf(file.id)
             }
         }
+    }
+
+    /** Streams the requested files as one ZIP. Files that can't be opened are left out and reported as broken. */
+    private fun serveZip(req: Request, out: OutputStream) {
+        val wanted = req.query["ids"].orEmpty().split(',').toSet()
+        val files = store.outgoing.value.filter { it.id in wanted }
+        if (files.isEmpty()) return sendText(out, 404, "Files no longer shared")
+        val name = "AirShare-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".zip"
+        val headers = mapOf("Content-Disposition" to "attachment; filename=\"$name\"", "Transfer-Encoding" to "chunked")
+        writeHead(out, 200, "application/zip", null, headers)
+
+        val chunked = ChunkedOutputStream(out)
+        val buffered = BufferedOutputStream(chunked, 64 * 1024)
+        val zip = object : ZipOutputStream(buffered) {
+            init {
+                buf = ByteArray(64 * 1024) // the default 512 bytes is slow for large files
+            }
+        }
+        zip.setLevel(Deflater.NO_COMPRESSION) // photos and videos don't shrink, so don't spend time on it
+        val usedPaths = HashSet<String>()
+        val sent = ArrayList<String>()
+        val buffer = ByteArray(64 * 1024)
+        for (file in files) {
+            val source = runCatching { context.contentResolver.openInputStream(file.uri) }.getOrNull()
+            if (source == null) {
+                req.delivery?.broken?.add(file.id)
+                continue
+            }
+            source.use {
+                val folder = TransferStore.sanitizeRelativePath(file.folderPath)
+                val path = listOf(folder, TransferStore.sanitizeName(file.name)).filter { it.isNotEmpty() }.joinToString("/")
+                zip.putNextEntry(ZipEntry(uniquePath(path, usedPaths)))
+                while (true) {
+                    val read = try {
+                        source.read(buffer)
+                    } catch (e: Exception) {
+                        // A half-written file can't be taken back out of the ZIP, so the whole download has to fail.
+                        req.delivery?.broken?.add(file.id)
+                        throw e
+                    }
+                    if (read < 0) break
+                    zip.write(buffer, 0, read)
+                }
+                zip.closeEntry()
+            }
+            sent += file.id
+            req.delivery?.sent = sent.size
+        }
+        if (sent.isEmpty()) throw IOException("None of the files could be opened")
+        zip.finish()
+        buffered.flush()
+        chunked.finish()
+        req.sentIds = sent
     }
 
     private fun serveThumbnail(id: String, out: OutputStream) {
@@ -541,9 +471,9 @@ class LocalHttpServer(
         sendBytes(out, code, "application/json; charset=utf-8", json.toString().toByteArray(Charsets.UTF_8))
 
     private fun reason(code: Int) = when (code) {
-        200 -> "OK"; 202 -> "Accepted"; 206 -> "Partial Content"; 400 -> "Bad Request"; 403 -> "Forbidden"
-        404 -> "Not Found"; 409 -> "Conflict"; 410 -> "Gone"; 411 -> "Length Required"
-        416 -> "Range Not Satisfiable"; 421 -> "Misdirected Request"; 429 -> "Too Many Requests"
+        200 -> "OK"; 206 -> "Partial Content"; 400 -> "Bad Request"; 403 -> "Forbidden"
+        404 -> "Not Found"; 410 -> "Gone"; 411 -> "Length Required"
+        416 -> "Range Not Satisfiable"; 421 -> "Misdirected Request"
         507 -> "Insufficient Storage"
         else -> "Error"
     }
@@ -587,15 +517,16 @@ class LocalHttpServer(
 
     companion object {
         private const val TAG = "LocalHttpServer"
-        private const val MAX_JSON_BYTES = 1024 * 1024
-        private const val MAX_CHUNK_LINE_BYTES = 8192
         private const val MAX_CONNECTIONS = 32
         private const val MAX_FAILED_ATTEMPTS = 10
         private const val LOCKOUT_MS = 5 * 60 * 1000L
-        private const val MAX_PEER_REQUESTS = 20
         private const val HEAD_TIMEOUT_MS = 15_000L
         private const val DRAIN_TIMEOUT_MS = 10_000L
         private const val THUMBNAIL_PX = 160
+        private const val MAX_DELIVERIES = 500
+
+        /** Long, because the browser may wait for the user to answer "Do you want to download?". */
+        private const val RECEIPT_TIMEOUT_MS = 5 * 60 * 1000
         private val ACTIVE_MIME_PARTS = listOf("html", "svg", "xml", "javascript")
     }
 }

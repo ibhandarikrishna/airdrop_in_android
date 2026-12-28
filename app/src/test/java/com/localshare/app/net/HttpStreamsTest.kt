@@ -43,6 +43,16 @@ class HttpStreamsTest {
     }
 
     @Test
+    fun filesWithTheSameNameGetDifferentPathsInAZip() {
+        val used = HashSet<String>()
+        val paths = listOf("a.jpg", "A.JPG", "a.jpg", "a (2).jpg", "my.dir/file", "my.dir/file", ".env", ".env")
+        assertEquals(
+            listOf("a.jpg", "A (2).JPG", "a (3).jpg", "a (2) (2).jpg", "my.dir/file", "my.dir/file (2)", ".env", ".env (2)"),
+            paths.map { uniquePath(it, used) },
+        )
+    }
+
+    @Test
     fun chunkedCopyIsOnlyTerminatedAfterACompleteRead() {
         val complete = ByteArrayOutputStream()
         ByteArrayInputStream("hello".toByteArray()).copyChunked(complete)

@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -75,7 +74,6 @@ import com.localshare.app.ShareStatus
 import com.localshare.app.ShareViewModel
 import com.localshare.app.data.IncomingFile
 import com.localshare.app.data.OutgoingFile
-import com.localshare.app.net.PeerTransferRequest
 
 private const val FILE_ROW_INSET = 68 // 16 padding + 40 mark + 12 gap, in dp
 
@@ -87,7 +85,6 @@ fun AppScreen(vm: ShareViewModel) {
     val incoming by vm.store.incoming.collectAsStateWithLifecycle()
     val remote by vm.remote.collectAsStateWithLifecycle()
     val pendingConnection by vm.pendingConnection.collectAsStateWithLifecycle()
-    val pendingPeerRequests by vm.pendingPeerRequests.collectAsStateWithLifecycle()
     val peerMessage by vm.peerMessage.collectAsStateWithLifecycle()
     var selectedTransferTab by rememberSaveable { mutableIntStateOf(0) }
     var showManualConnect by rememberSaveable { mutableStateOf(false) }
@@ -295,13 +292,6 @@ fun AppScreen(vm: ShareViewModel) {
                 }
             }
         }
-    }
-    pendingPeerRequests.firstOrNull()?.let { request ->
-        PeerApprovalDialog(
-            request = request,
-            onApprove = { vm.decidePeerRequest(request.id, true) },
-            onDecline = { vm.decidePeerRequest(request.id, false) },
-        )
     }
     if (showManualConnect) {
         ManualConnectDialog(
@@ -559,47 +549,6 @@ private fun ManualConnectDialog(
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("Cancel", style = MaterialTheme.typography.bodyLarge)
-            }
-        },
-    )
-}
-
-@Composable
-private fun PeerApprovalDialog(
-    request: PeerTransferRequest,
-    onApprove: () -> Unit,
-    onDecline: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDecline,
-        shape = RoundedCornerShape(16.dp),
-        title = { Text("Receive files from ${request.sender}?") },
-        text = {
-            Column(
-                modifier = Modifier.heightIn(max = 300.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text("${request.files.size} file(s):", style = MaterialTheme.typography.bodyMedium)
-                LazyColumn {
-                    items(request.files, key = { it.id }) { file ->
-                        Text(
-                            if (file.folder.isBlank()) file.name else "${file.folder}/${file.name}",
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onApprove, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Receive", style = MaterialTheme.typography.labelLarge)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDecline, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Decline", style = MaterialTheme.typography.bodyLarge)
             }
         },
     )

@@ -38,6 +38,7 @@ Both apps must remain open and on the same local network. Tap **Disconnect** to 
 | "Location is turned off" (Android 10–12) | Turn on Location. The local-only hotspot API requires it. |
 | Safari can't load the page | Check the iPhone is still connected to the phone's hotspot Wi-Fi. Keep the Android app open (the screen stays on). |
 | An Android phone can't open the page while mobile data is on | Android may route the browser over mobile data because the Air Share hotspot has no internet. Temporarily turn off mobile data or disable automatic switching to mobile data, then retry. Or connect both phones to the same Wi-Fi and choose **Same Wi-Fi**. |
+| The iPhone photo picker looks frozen after choosing many photos | The iPhone is preparing the photos one by one before sending starts. Wait for the picker to close, or choose about 10 at a time. |
 | "This link has expired" | Every start makes a new secret key. Scan the QR code again. |
 
 ## Known limits (v0.1)

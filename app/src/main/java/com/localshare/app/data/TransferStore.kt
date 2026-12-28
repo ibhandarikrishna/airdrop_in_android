@@ -271,6 +271,8 @@ class TransferStore(context: Context) {
         /** Keep this much space free so a transfer can never fill the phone completely. */
         private const val STORAGE_RESERVE_BYTES = 200L * 1024 * 1024
         private const val SPACE_CHECK_BYTES = 32L * 1024 * 1024
+        private const val MAX_NAME_LENGTH = 120
+        private const val MAX_EXTENSION_LENGTH = 17
 
         fun guessMime(name: String): String {
             val ext = name.substringAfterLast('.', "").lowercase()
@@ -287,7 +289,15 @@ class TransferStore(context: Context) {
                         type == Character.PARAGRAPH_SEPARATOR.toInt()
                 }
                 .trim().trimStart('.')
-            return cleaned.take(120).ifBlank { "file" }
+            return shorten(cleaned).ifBlank { "file" }
+        }
+
+        /** Cuts long names in the middle so the extension, which decides how the file opens, is kept. */
+        private fun shorten(name: String): String {
+            if (name.length <= MAX_NAME_LENGTH) return name
+            val dot = name.lastIndexOf('.')
+            val extension = if (dot > 0 && name.length - dot <= MAX_EXTENSION_LENGTH) name.substring(dot) else ""
+            return name.take(MAX_NAME_LENGTH - extension.length).trimEnd { it.isHighSurrogate() } + extension
         }
 
         fun sanitizeRelativePath(path: String): String =
