@@ -301,7 +301,7 @@
   }
 
   // ---------- files shared by Android ----------
-  var lastSig = "";
+  var lastSig = "", freeBytes = null;
   function refresh() {
     fetch("/api/info" + q(), { cache: "no-store" })
       .then(function (r) {
@@ -329,6 +329,7 @@
         }
         $("bad").hidden = true;
         setDeviceStatus("Connected to " + d.device, "connected");
+        freeBytes = typeof d.free === "number" ? d.free : null;
         var sig = JSON.stringify(d.files);
         if (sig !== lastSig) { lastSig = sig; render(d.files); }
         if (pollTimer === null) pollTimer = setInterval(refresh, 3000);
@@ -354,7 +355,8 @@
       if (isImg) {
         var img = el("img", "thumb");
         img.loading = "lazy"; img.alt = "";
-        img.src = "/dl/" + f.id + q("&inline=1");
+        img.onerror = function () { img.replaceWith(el("div", "thumb icon", iconFor(f.mime))); };
+        img.src = "/thumb/" + f.id + q();
         li.appendChild(img);
       } else {
         li.appendChild(el("div", "thumb icon", iconFor(f.mime)));
@@ -383,6 +385,7 @@
 
   // ---------- uploads to Android (one at a time) ----------
   var queue = [], busy = false;
+  var NO_SPACE = "Not enough free space on the Android phone";
 
   function queueFiles(e) {
     var files = Array.prototype.slice.call(e.target.files);
@@ -410,6 +413,11 @@
     if (busy) return;
     var job = queue.shift();
     if (!job) return;
+    if (freeBytes !== null && job.file.size > freeBytes) {
+      job.ui.status.textContent = NO_SPACE;
+      job.ui.status.className = "bad";
+      return next();
+    }
     busy = true;
     var x = new XMLHttpRequest();
     x.open("POST", "/up" + q("&name=" + encodeURIComponent(job.file.name)));
@@ -425,7 +433,7 @@
         job.ui.status.textContent = "Sent ✓ " + fmt(job.file.size);
         job.ui.status.className = "ok";
       } else {
-        job.ui.status.textContent = "Failed (" + x.status + ")";
+        job.ui.status.textContent = x.status === 507 ? NO_SPACE : "Failed (" + x.status + ")";
         job.ui.status.className = "bad";
       }
       busy = false; next();

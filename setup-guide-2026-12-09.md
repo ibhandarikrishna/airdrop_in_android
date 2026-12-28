@@ -22,7 +22,7 @@ It doesn't work on networks with "client isolation" (many hotel and office netwo
 
 ## Android app-to-app
 1. **Sender:** open Air Share and start sharing (**Phone hotspot** or **Same Wi-Fi**). Its screen shows the QR code. Add files or choose **Add a folder**.
-2. **Receiver:** join the same Wi-Fi, or the sender's hotspot. Then tap **Scan QR from other phone** under "Receive from another phone", scan the sender's QR code, and tap **Connect** to confirm.
+2. **Receiver:** join the same Wi-Fi, or the sender's hotspot. Then tap **Scan QR from other phone** under "Receive from another phone", scan the sender's QR code, and tap **Connect** to confirm. If the scanner isn't available (it needs internet once to install), tap **Enter address and code** and type what the sender's screen shows.
 3. Files download automatically, like on the browser page. Anything added later on either phone also syncs. Files are saved under the usual `LocalShare` media folders, and files from a folder keep their folder path.
 
 Both apps must remain open and on the same local network. Tap **Disconnect** to stop. Wi-Fi client isolation can block the connection; use **Phone hotspot** instead. See [README.md](README.md) for how connections are protected.

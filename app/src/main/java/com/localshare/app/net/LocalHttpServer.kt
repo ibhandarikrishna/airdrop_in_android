@@ -1,7 +1,11 @@
 package com.localshare.app.net
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.util.Log
+import android.util.Size
+import com.localshare.app.data.StorageFullException
 import com.localshare.app.data.TransferStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +36,7 @@ import kotlin.concurrent.thread
  *   GET  /                 -> the web page the iPhone/Mac opens in Safari (bundled in assets)
  *   GET  /api/info?k=      -> device name + list of files shared from Android
  *   GET  /dl/{id}?k=       -> download one file   (&inline=1 to view in browser)
+ *   GET  /thumb/{id}?k=    -> small preview of a shared photo
  *   POST /up?k=&name=&folder= -> raw file body upload (iPhone/Mac/other phone -> this phone)
  * API calls must carry the random session token `k` from the QR code or the typed access code.
  * One request per connection (Connection: close) keeps it simple and robust.
@@ -45,6 +50,7 @@ class LocalHttpServer(
     private var serverSocket: ServerSocket? = null
     private val pool: ExecutorService = Executors.newCachedThreadPool()
     private val activeConnections = AtomicInteger(0)
+    private val openSockets = ConcurrentHashMap.newKeySet<Socket>()
     private data class Attempts(val count: Int, val since: Long)
     private val failedAttempts = ConcurrentHashMap<String, Attempts>()
     private val tokenBytes = token.uppercase().toByteArray(Charsets.UTF_8)
@@ -80,20 +86,28 @@ class LocalHttpServer(
                 }
                 val remote = socket.inetAddress
                 // Only phones/computers on the same local network or hotspot may connect, never mobile data/VPN peers.
-                if (!isLocalAddress(remote) || isLockedOut(remote) || activeConnections.get() >= MAX_CONNECTIONS) {
+                // Mobile networks and VPNs also use private addresses, so check which connection it arrived on too.
+                if (!isLocalAddress(remote) || isLockedOut(remote) || activeConnections.get() >= MAX_CONNECTIONS ||
+                    NetworkUtils.isMobileOrVpnAddress(context, socket.localAddress)
+                ) {
                     runCatching { socket.close() }
                     continue
                 }
                 activeConnections.incrementAndGet()
+                openSockets.add(socket)
+                // stop() may have closed the open sockets just before this one was added.
+                if (!running) runCatching { socket.close() }
                 try {
                     pool.execute {
                         try {
                             handle(socket)
                         } finally {
+                            openSockets.remove(socket)
                             activeConnections.decrementAndGet()
                         }
                     }
                 } catch (e: Exception) {
+                    openSockets.remove(socket)
                     activeConnections.decrementAndGet()
                     runCatching { socket.close() }
                 }
@@ -104,6 +118,8 @@ class LocalHttpServer(
     fun stop() {
         running = false
         runCatching { serverSocket?.close() }
+        // Interrupting a thread doesn't unblock socket I/O; closing the socket ends the transfer.
+        openSockets.forEach { runCatching { it.close() } }
         pool.shutdownNow()
     }
 
@@ -131,12 +147,27 @@ class LocalHttpServer(
                 val input = BufferedInputStream(s.getInputStream(), 64 * 1024)
                 val out = BufferedOutputStream(s.getOutputStream(), 64 * 1024)
                 val req = readRequest(input) ?: return
-                route(req, s.inetAddress, input, out)
-                out.flush()
+                try {
+                    route(req, s.inetAddress, input, out)
+                    out.flush()
+                } catch (e: StorageFullException) {
+                    sendText(out, 507, "Not enough free space on the phone")
+                    out.flush()
+                    drain(s, input)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Request failed: ${e.javaClass.simpleName}")
             }
         }
+    }
+
+    /** Closing with unread upload data resets the connection, and the sender may never see the response. */
+    private fun drain(socket: Socket, input: InputStream) {
+        socket.shutdownOutput()
+        socket.soTimeout = 2_000
+        val deadline = System.currentTimeMillis() + DRAIN_TIMEOUT_MS
+        val buffer = ByteArray(64 * 1024)
+        while (System.currentTimeMillis() < deadline && input.read(buffer) >= 0) Unit
     }
 
     private fun route(req: Request, remote: InetAddress, input: InputStream, out: OutputStream) {
@@ -166,7 +197,10 @@ class LocalHttpServer(
                 receivePeerFile(req, input, out)
 
             req.method == "GET" && req.path.startsWith("/dl/") ->
-                serveDownload(req.path.removePrefix("/dl/"), req.query["inline"] == "1", out)
+                serveDownload(req, out)
+
+            req.method == "GET" && req.path.startsWith("/thumb/") ->
+                serveThumbnail(req.path.removePrefix("/thumb/"), out)
 
             req.method == "POST" && req.path == "/up" -> receiveUpload(req, input, out)
 
@@ -186,7 +220,7 @@ class LocalHttpServer(
                     .put("folder", f.folderPath)
             )
         }
-        return JSONObject().put("device", deviceName).put("files", files)
+        return JSONObject().put("device", deviceName).put("files", files).put("free", store.availableSpace())
     }
 
     private fun receivePeerRequest(req: Request, input: InputStream, out: OutputStream) {
@@ -359,8 +393,17 @@ class LocalHttpServer(
         }
     }
 
-    private fun serveDownload(id: String, inline: Boolean, out: OutputStream) {
-        val file = store.findOutgoing(id) ?: return sendText(out, 404, "File no longer shared")
+    private fun serveDownload(req: Request, out: OutputStream) {
+        val inline = req.query["inline"] == "1"
+        val file = store.findOutgoing(req.path.removePrefix("/dl/"))
+            ?: return sendText(out, 404, "File no longer shared")
+        // Safari only plays videos from servers that support byte ranges. There is no ETag to
+        // validate If-Range against, so those requests get the whole file.
+        val range = if (file.size < 0 || req.headers.containsKey("if-range")) ByteRange.Full
+        else parseByteRange(req.headers["range"], file.size)
+        if (range == ByteRange.Unsatisfiable) {
+            return writeHead(out, 416, "text/plain; charset=utf-8", 0, mapOf("Content-Range" to "bytes */${file.size}"))
+        }
         val stream = runCatching { context.contentResolver.openInputStream(file.uri) }.getOrNull()
             ?: return sendText(out, 410, "File is no longer available on the phone")
         stream.use { src ->
@@ -370,9 +413,45 @@ class LocalHttpServer(
                 "; filename=\"${asciiName(file.name)}\"; filename*=UTF-8''${pct(file.name)}"
             val headers = mutableMapOf("Content-Disposition" to disposition)
             if (active) headers["Content-Security-Policy"] = "sandbox"
-            writeHead(out, 200, file.mime, file.size.takeIf { it >= 0 }, headers)
-            src.copyTo(out, 64 * 1024)
+            if (file.size < 0) {
+                headers["Transfer-Encoding"] = "chunked"
+                writeHead(out, 200, file.mime, null, headers)
+                src.copyChunked(out)
+                return
+            }
+            headers["Accept-Ranges"] = "bytes"
+            if (range is ByteRange.Partial) {
+                src.skipFully(range.start)
+                headers["Content-Range"] = "bytes ${range.start}-${range.endInclusive}/${file.size}"
+                writeHead(out, 206, file.mime, range.length, headers)
+                src.copyExactly(out, range.length)
+            } else {
+                writeHead(out, 200, file.mime, file.size, headers)
+                src.copyExactly(out, file.size)
+            }
         }
+    }
+
+    private fun serveThumbnail(id: String, out: OutputStream) {
+        val file = store.findOutgoing(id)?.takeIf { it.mime.startsWith("image/") }
+            ?: return sendText(out, 404, "No preview")
+        val resolver = context.contentResolver
+        val bitmap = runCatching { resolver.loadThumbnail(file.uri, Size(THUMBNAIL_PX, THUMBNAIL_PX), null) }
+            .recoverCatching {
+                // Not every app that shares photos provides thumbnails; decode a scaled-down copy instead.
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, file.uri)) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setTargetSampleSize(maxOf(1, minOf(info.size.width, info.size.height) / THUMBNAIL_PX))
+                }
+            }
+            .getOrNull() ?: return sendText(out, 404, "No preview")
+        val png = bitmap.hasAlpha()
+        val bytes = ByteArrayOutputStream().also {
+            bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 80, it)
+        }.toByteArray()
+        val type = if (png) "image/png" else "image/jpeg"
+        writeHead(out, 200, type, bytes.size.toLong(), mapOf("Cache-Control" to "private, max-age=3600"))
+        out.write(bytes)
     }
 
     private fun receiveUpload(req: Request, input: InputStream, out: OutputStream) {
@@ -442,7 +521,7 @@ class LocalHttpServer(
         sb.append("HTTP/1.1 ").append(code).append(' ').append(reason(code)).append("\r\n")
         sb.append("Content-Type: ").append(type).append("\r\n")
         if (length != null) sb.append("Content-Length: ").append(length).append("\r\n")
-        sb.append("Cache-Control: no-store\r\n")
+        if ("Cache-Control" !in extra) sb.append("Cache-Control: no-store\r\n")
         sb.append("X-Content-Type-Options: nosniff\r\n")
         sb.append("Connection: close\r\n")
         extra.forEach { (k, v) -> sb.append(k).append(": ").append(v).append("\r\n") }
@@ -462,9 +541,10 @@ class LocalHttpServer(
         sendBytes(out, code, "application/json; charset=utf-8", json.toString().toByteArray(Charsets.UTF_8))
 
     private fun reason(code: Int) = when (code) {
-        200 -> "OK"; 202 -> "Accepted"; 400 -> "Bad Request"; 403 -> "Forbidden"
+        200 -> "OK"; 202 -> "Accepted"; 206 -> "Partial Content"; 400 -> "Bad Request"; 403 -> "Forbidden"
         404 -> "Not Found"; 409 -> "Conflict"; 410 -> "Gone"; 411 -> "Length Required"
-        421 -> "Misdirected Request"; 429 -> "Too Many Requests"
+        416 -> "Range Not Satisfiable"; 421 -> "Misdirected Request"; 429 -> "Too Many Requests"
+        507 -> "Insufficient Storage"
         else -> "Error"
     }
 
@@ -514,6 +594,8 @@ class LocalHttpServer(
         private const val LOCKOUT_MS = 5 * 60 * 1000L
         private const val MAX_PEER_REQUESTS = 20
         private const val HEAD_TIMEOUT_MS = 15_000L
+        private const val DRAIN_TIMEOUT_MS = 10_000L
+        private const val THUMBNAIL_PX = 160
         private val ACTIVE_MIME_PARTS = listOf("html", "svg", "xml", "javascript")
     }
 }

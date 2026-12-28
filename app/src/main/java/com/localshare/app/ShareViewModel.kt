@@ -1,11 +1,13 @@
 package com.localshare.app
 
 import android.app.Application
+import android.content.Intent
 import android.net.InetAddresses
 import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.localshare.app.data.StorageFullException
 import com.localshare.app.data.TransferStore
 import com.localshare.app.net.HotspotController
 import com.localshare.app.net.LocalHttpServer
@@ -17,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +30,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.Inet6Address
 import java.security.SecureRandom
+import kotlin.concurrent.thread
 
 enum class ShareMode { HOTSPOT, WIFI }
 
@@ -36,6 +40,7 @@ data class RemoteConnection(val name: String, val host: String, val reachable: B
 private const val SYNC_INTERVAL_MS = 2_000L
 private const val MAX_ATTEMPTS = 3
 private const val TOKEN_LENGTH = 10
+private const val DEFAULT_PORT = 8080
 
 sealed interface ShareStatus {
     data object Idle : ShareStatus
@@ -77,6 +82,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
     private var server: LocalHttpServer? = null
     private var hotspot: HotspotController? = null
     private var remoteJob: Job? = null
+    private var remoteClient: RemoteClient? = null
     private var pendingRequestsJob: Job? = null
 
     fun start(mode: ShareMode) {
@@ -88,7 +94,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
             val token = randomToken()
             val srv = LocalHttpServer(getApplication(), store, token, deviceName())
             try {
-                withContext(Dispatchers.IO) { srv.start() }
+                withContext(Dispatchers.IO) { srv.start(DEFAULT_PORT) }
             } catch (e: IOException) {
                 fail("Could not start local server: ${e.message}")
                 return@launch
@@ -162,7 +168,7 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         val host = uri?.host?.removePrefix("[")?.removeSuffix("]")
         val token = uri?.fragment
         if (uri == null || uri.scheme != "http" || host.isNullOrBlank() || token.isNullOrBlank() ||
-            !token.matches(Regex("[A-Za-z0-9]{8,64}")) || uri.port !in 1..65535
+            !isValidToken(token) || uri.port !in 1..65535
         ) {
             _peerMessage.value = "That QR code isn't an Air Share code. Scan the QR on the other phone's Air Share screen."
             return
@@ -175,6 +181,30 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         _peerMessage.value = null
         _pendingConnection.value = PeerDevice(name = host, host = host, port = uri.port, token = token)
     }
+
+    /**
+     * Connects with the address and code shown on the other phone, for when the QR scanner is unavailable.
+     * Returns an error to show next to the fields, or null when the connection is ready to confirm.
+     */
+    fun connectManually(address: String, code: String): String? {
+        val text = address.trim()
+        val uri = runCatching { Uri.parse(if ("://" in text) text else "http://$text") }.getOrNull()
+        val host = uri?.host?.removePrefix("[")?.removeSuffix("]")
+        val port = if (uri == null || uri.port == -1) DEFAULT_PORT else uri.port
+        if (uri?.scheme?.lowercase() != "http" || host.isNullOrBlank() || port !in 1..65535) {
+            return "Enter the address shown on the other phone, like 192.168.1.5:$DEFAULT_PORT."
+        }
+        if (!isPrivateNetworkAddress(host)) return "That address isn't on your local network."
+        val token = code.filterNot { it.isWhitespace() }.uppercase()
+        if (token.length != TOKEN_LENGTH || !isValidToken(token)) {
+            return "Enter the $TOKEN_LENGTH-character code shown on the other phone."
+        }
+        _peerMessage.value = null
+        _pendingConnection.value = PeerDevice(name = host, host = host, port = port, token = token)
+        return null
+    }
+
+    private fun isValidToken(token: String) = token.matches(Regex("[A-Za-z0-9]{8,64}"))
 
     fun confirmConnection() {
         val peer = _pendingConnection.value ?: return
@@ -203,56 +233,76 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
         disconnectRemote()
         _peerMessage.value = null
         _remote.value = RemoteConnection(peer.name, peer.host, reachable = false)
+        val client = RemoteClient(getApplication(), store, peer)
+        remoteClient = client
         remoteJob = viewModelScope.launch(Dispatchers.IO) {
-            val client = RemoteClient(getApplication(), store, peer)
-            val downloaded = mutableSetOf<String>()
-            val uploaded = mutableSetOf<String>()
+            val history = getApplication<LocalShareApp>().syncHistory
+                .getOrPut(peer.token.uppercase()) { SyncHistory() }
+            val downloaded = history.downloaded
+            val uploaded = history.uploaded
             val failures = mutableMapOf<String, Int>()
+
+            // One bad file (expired access, storage error) must not stop the files after it.
+            fun attempt(key: String, label: String, done: () -> Unit, transfer: () -> Unit) {
+                ensureActive()
+                try {
+                    transfer()
+                    done()
+                } catch (e: RemoteClient.SessionEndedException) {
+                    throw e
+                } catch (e: StorageFullException) {
+                    ensureActive()
+                    failures[key] = MAX_ATTEMPTS
+                    _peerMessage.value = e.message
+                } catch (e: Exception) {
+                    ensureActive()
+                    // If the other phone can't be reached this throws too: an outage doesn't count against the file.
+                    client.info()
+                    val count = (failures[key] ?: 0) + 1
+                    failures[key] = count
+                    if (count == MAX_ATTEMPTS) _peerMessage.value = "Couldn't $label after $MAX_ATTEMPTS tries."
+                }
+            }
+
             while (isActive) {
                 try {
                     val info = client.info()
-                    _remote.update { it?.copy(name = info.device, reachable = true) }
+                    onMain { _remote.update { it?.copy(name = info.device, reachable = true) } }
                     for (file in info.files) {
                         val key = "dl:${file.id}"
                         if (file.id in downloaded || (failures[key] ?: 0) >= MAX_ATTEMPTS) continue
-                        try {
-                            client.download(file)
-                            downloaded += file.id
-                        } catch (e: RemoteClient.SessionEndedException) {
-                            throw e
-                        } catch (e: IOException) {
-                            failures[key] = (failures[key] ?: 0) + 1
-                        }
+                        attempt(key, "download \"${file.name}\"", { downloaded += file.id }) { client.download(file) }
                     }
                     for (file in store.outgoing.value) {
                         val key = "up:${file.id}"
                         if (file.id in uploaded || (failures[key] ?: 0) >= MAX_ATTEMPTS) continue
-                        try {
-                            client.upload(file)
-                            uploaded += file.id
-                        } catch (e: RemoteClient.SessionEndedException) {
-                            throw e
-                        } catch (e: IOException) {
-                            failures[key] = (failures[key] ?: 0) + 1
-                        }
+                        attempt(key, "send \"${file.name}\"", { uploaded += file.id }) { client.upload(file, info.free) }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: RemoteClient.SessionEndedException) {
-                    _remote.value = null
-                    _peerMessage.value = "The other phone stopped sharing. Scan its new QR code to reconnect."
+                    onMain {
+                        _remote.value = null
+                        _peerMessage.value = "The other phone stopped sharing. Scan its new QR code to reconnect."
+                    }
                     break
                 } catch (e: Exception) {
-                    _remote.update { it?.copy(reachable = false) }
+                    onMain { _remote.update { it?.copy(reachable = false) } }
                 }
                 delay(SYNC_INTERVAL_MS)
             }
         }
     }
 
+    /** Skipped once the job is cancelled, so an old connection can never change the state of a new one. */
+    private suspend fun onMain(block: () -> Unit) = withContext(Dispatchers.Main) { block() }
+
     fun disconnectRemote() {
         remoteJob?.cancel()
         remoteJob = null
+        // Cancelling can't interrupt blocking I/O, so also close the connection to end the current file.
+        remoteClient?.let { client -> thread(name = "remote-close") { client.close() } }
+        remoteClient = null
         _remote.value = null
     }
 
@@ -264,6 +314,19 @@ class ShareViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearPeerMessage() {
         _peerMessage.value = null
+    }
+
+    /** Reads names and sizes in the background: cloud and other providers can be slow to answer. */
+    fun addOutgoing(uris: List<Uri>, persistAccess: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (persistAccess) {
+                val resolver = getApplication<Application>().contentResolver
+                uris.forEach { uri ->
+                    runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                }
+            }
+            store.addOutgoing(uris)
+        }
     }
 
     fun addOutgoingFolder(uri: Uri, onError: (String) -> Unit) {

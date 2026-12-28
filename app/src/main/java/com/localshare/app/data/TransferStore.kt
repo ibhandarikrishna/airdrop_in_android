@@ -39,6 +39,8 @@ data class IncomingFile(
     val uri: Uri? = null,
 )
 
+class StorageFullException(message: String) : IOException(message)
+
 class TransferStore(context: Context) {
 
     private val appContext = context.applicationContext
@@ -179,8 +181,8 @@ class TransferStore(context: Context) {
         folderPath: String = "",
     ): IncomingFile {
         require(length >= -1L) { "Invalid incoming file size" }
-        if (length > 0 && length > freeSpace() - STORAGE_RESERVE_BYTES) {
-            throw IOException("Not enough free space on this phone for $rawName.")
+        if (length > 0 && length > availableSpace()) {
+            throw StorageFullException("Not enough free space on this phone for $rawName.")
         }
         val name = sanitizeName(rawName)
         val safeFolderPath = sanitizeRelativePath(folderPath)
@@ -210,7 +212,7 @@ class TransferStore(context: Context) {
                     written += n
                     if (remaining < 0 && written % SPACE_CHECK_BYTES < n && freeSpace() < STORAGE_RESERVE_BYTES) {
                         // Unknown-length transfers: stop before the phone's storage fills up.
-                        throw IOException("Not enough free space on this phone.")
+                        throw StorageFullException("Not enough free space on this phone for $rawName.")
                     }
                     if (written - lastReport >= 512 * 1024) {
                         lastReport = written
@@ -221,8 +223,9 @@ class TransferStore(context: Context) {
             }
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             val finalSize = written
-            updateIncoming(id) { it.copy(total = finalSize, received = finalSize, done = true, uri = uri) }
-            return _incoming.value.first { it.id == id }
+            val saved = IncomingFile(id, name, mime, finalSize, safeFolderPath, finalSize, done = true, uri = uri)
+            updateIncoming(id) { saved }
+            return saved
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
             markFailed(id)
@@ -231,6 +234,9 @@ class TransferStore(context: Context) {
     }
 
     fun clearFinishedIncoming() = _incoming.update { list -> list.filterNot { it.done || it.failed } }
+
+    /** Bytes that can still be received while keeping the safety reserve free. */
+    fun availableSpace(): Long = maxOf(0L, freeSpace() - STORAGE_RESERVE_BYTES)
 
     private fun freeSpace(): Long =
         runCatching { (appContext.getExternalFilesDir(null) ?: appContext.filesDir).usableSpace }.getOrDefault(Long.MAX_VALUE)

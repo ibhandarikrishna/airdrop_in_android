@@ -2,8 +2,11 @@ package com.localshare.app.net
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.InetAddresses
+import android.net.Network
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 
 object NetworkUtils {
@@ -14,7 +17,7 @@ object NetworkUtils {
         @Suppress("DEPRECATION")
         for (network in cm.allNetworks) {
             val caps = cm.getNetworkCapabilities(network) ?: continue
-            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+            if (!isPlainWifi(caps)) continue
             val lp = cm.getLinkProperties(network) ?: continue
             lp.linkAddresses
                 .map { it.address }
@@ -23,6 +26,44 @@ object NetworkUtils {
         }
         return null
     }
+
+    /**
+     * The Wi-Fi network that directly contains [host], or null to use the default route. Without this,
+     * Android sends traffic over mobile data when the Wi-Fi (such as a hotspot) has no internet.
+     */
+    fun wifiNetworkFor(context: Context, host: String): Network? = runCatching {
+        val address = InetAddresses.parseNumericAddress(host)
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        // Going around an active VPN can be forbidden, so leave routing to the VPN in that case.
+        val active = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        if (active?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return@runCatching null
+        @Suppress("DEPRECATION")
+        cm.allNetworks.firstOrNull { network ->
+            cm.getNetworkCapabilities(network)?.let(::isPlainWifi) == true &&
+                cm.getLinkProperties(network)?.routes.orEmpty().any { !it.isDefaultRoute && it.matches(address) }
+        }
+    }.getOrNull()
+
+    /** True if [local], one of this phone's own addresses, belongs to mobile data or a VPN. */
+    fun isMobileOrVpnAddress(context: Context, local: InetAddress): Boolean {
+        val name = runCatching { NetworkInterface.getByInetAddress(local)?.name }.getOrNull()
+        if (name != null && isMobileOrVpn(name)) return true
+        return runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { network ->
+                val caps = cm.getNetworkCapabilities(network)
+                caps != null &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) &&
+                    cm.getLinkProperties(network)?.linkAddresses.orEmpty().any { it.address == local }
+            }
+        }.getOrDefault(false)
+    }
+
+    /** A VPN running over Wi-Fi reports both transports, so Wi-Fi alone isn't enough. */
+    private fun isPlainWifi(caps: NetworkCapabilities) =
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
 
     /**
      * IPv4 address of the local-only hotspot interface.
@@ -86,5 +127,6 @@ object NetworkUtils {
 
     private fun isMobileOrVpn(name: String) =
         name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("tun") ||
-            name.startsWith("dummy") || name.startsWith("v4-")
+            name.startsWith("dummy") || name.startsWith("v4-") || name.startsWith("ppp") ||
+            name.startsWith("wg") || name.startsWith("ipsec")
 }

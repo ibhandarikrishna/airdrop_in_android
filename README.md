@@ -64,7 +64,7 @@ flowchart LR
 |---|---|
 | Send to iPhone or Mac | Tap **Start phone hotspot** or **Use the same Wi-Fi**, then add files. On the iPhone, scan the QR codes; on the Mac, open the address and type the code. |
 | Receive from iPhone or Mac | Start the same way. On the browser page, tap **Choose photos or videos**. |
-| Send to another Android | Start sharing and add files. The other phone joins the same Wi-Fi or your hotspot, taps **Scan QR from other phone**, then **Connect**. |
+| Send to another Android | Start sharing and add files. The other phone joins the same Wi-Fi or your hotspot, taps **Scan QR from other phone** (or **Enter address and code**), then **Connect**. |
 | Stop | Tap **Stop sharing**, or **Disconnect** on the receiving phone. The next session gets a new code. |
 
 Full walkthrough: [setup-guide-2026-12-09.md](setup-guide-2026-12-09.md).
@@ -116,6 +116,7 @@ airdrop_in_android/
             │   └── TransferStore.kt  ← list of shared files; saves received files to MediaStore (names, folders, free-space checks)
             ├── net/
             │   ├── LocalHttpServer.kt   ← HTTP server: page, file list, downloads, uploads, security checks
+            │   ├── HttpStreams.kt       ← byte ranges (video playback) and chunked downloads
             │   ├── RemoteClient.kt      ← app-to-app client (talks to another phone's server like a browser)
             │   ├── HotspotController.kt ← starts/stops Android's local-only hotspot
             │   ├── NetworkUtils.kt      ← finds the phone's Wi-Fi / hotspot IP address
@@ -156,9 +157,10 @@ All routes except `/` need `?k=<CODE>`. The code isn't case-sensitive.
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/` or `/index.html` | The browser page |
-| GET | `/api/info` | `{device, files:[{id, name, size, mime, folder}]}` — files shared from this phone |
-| GET | `/dl/{id}` | Download a file (original bytes). `&inline=1` shows images and videos in the browser. |
-| POST | `/up?name=&folder=` | Upload a file. The raw body needs `Content-Length`. |
+| GET | `/api/info` | `{device, files:[{id, name, size, mime, folder}], free}` — files shared from this phone, and how many bytes it can still receive |
+| GET | `/dl/{id}` | Download a file (original bytes). `&inline=1` shows images and videos in the browser. Supports `Range` requests when the file size is known, which Safari needs to play video. |
+| GET | `/thumb/{id}` | Small preview of a shared photo. |
+| POST | `/up?name=&folder=` | Upload a file. The raw body needs `Content-Length`. Returns 507 if the phone is out of space. |
 | POST / GET | `/peer/requests…` | Older push transfers. They're approved only on the phone's screen. |
 
 ## Where files are saved
@@ -179,7 +181,7 @@ All routes except `/` need `?k=<CODE>`. The code isn't case-sensitive.
 | `ACCESS_FINE_LOCATION` (Android 10–12 only) | Required by Android for the local-only hotspot. Location is not used. |
 | `NEARBY_WIFI_DEVICES` (Android 13+, `neverForLocation`) | Same, on newer Android versions. |
 
-There's no storage permission: files are picked with the system picker and saved through MediaStore. There's no camera permission either, because QR scanning uses Google Play services' scanner. `allowBackup` is off.
+There's no storage permission: files are picked with the system picker and saved through MediaStore. There's no camera permission either, because QR scanning uses Google Play services' scanner. Play services downloads that scanner once, so open the app while online the first time. Without it, use **Enter address and code**. `allowBackup` is off.
 
 ## How Air Share stays safe
 
@@ -218,4 +220,4 @@ Air Share runs a small web server on the phone while sharing is on. These protec
 - **Plain HTTP**, so Safari's Share sheet (Web Share API, which needs HTTPS) isn't available. Save photos with a long-press instead.
 - **Not real AirDrop.** Android apps can't use Apple's AWDL Wi-Fi link, so devices need the same Wi-Fi or the phone's hotspot.
 - **Wi-Fi "client isolation"** blocks Same Wi-Fi mode. This is common on hotel, office and public networks; use Phone hotspot instead.
-- **Mobile data can get in the way.** An Android phone joined to the hotspot may send traffic over mobile data instead. Turn mobile data off if the page won't load.
+- **Mobile data can get in the way.** An Android phone joined to the hotspot may send its browser traffic over mobile data instead. Turn mobile data off if the page won't load. The Air Share app itself uses the Wi-Fi directly.

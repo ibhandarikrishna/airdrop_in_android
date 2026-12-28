@@ -2,10 +2,13 @@ package com.localshare.app.net
 
 import android.content.Context
 import com.localshare.app.data.OutgoingFile
+import com.localshare.app.data.StorageFullException
 import com.localshare.app.data.TransferStore
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -18,10 +21,19 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
     private val appContext = context.applicationContext
     private val resolver = appContext.contentResolver
 
+    @Volatile private var closed = false
+    @Volatile private var active: HttpURLConnection? = null
+
     class SessionEndedException : IOException("The other phone stopped sharing.")
 
     data class RemoteFile(val id: String, val name: String, val size: Long, val mime: String, val folder: String)
-    data class RemoteInfo(val device: String, val files: List<RemoteFile>)
+    data class RemoteInfo(val device: String, val files: List<RemoteFile>, val free: Long)
+
+    /** Aborts the current transfer and refuses new ones. Does network work: call off the main thread. */
+    fun close() {
+        closed = true
+        active?.disconnect()
+    }
 
     fun info(): RemoteInfo {
         val connection = open("GET", "/api/info", "")
@@ -48,7 +60,11 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
                     folder = item.optString("folder"),
                 )
             }
-            return RemoteInfo(json.optString("device").ifBlank { remote.name }.take(80), files)
+            return RemoteInfo(
+                device = json.optString("device").ifBlank { remote.name }.take(80),
+                files = files,
+                free = json.optLong("free", Long.MAX_VALUE),
+            )
         } finally {
             connection.disconnect()
         }
@@ -68,8 +84,11 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
         }
     }
 
-    /** Uploads one of this phone's shared files to the other phone (same as the browser's Send tab). */
-    fun upload(file: OutgoingFile) {
+    /**
+     * Uploads one of this phone's shared files to the other phone (same as the browser's Send tab).
+     * [remoteFree] is the space the other phone reported, so a file that can't fit is never sent.
+     */
+    fun upload(file: OutgoingFile, remoteFree: Long) {
         var temp: File? = null
         try {
             var length = file.size
@@ -78,10 +97,11 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
                 val staged = File.createTempFile("upload", null, appContext.cacheDir)
                 temp = staged
                 (resolver.openInputStream(file.uri) ?: throw IOException("Cannot open ${file.name}.")).use { input ->
-                    staged.outputStream().use { input.copyTo(it, BUFFER_SIZE) }
+                    staged.outputStream().use { copy(input, it) }
                 }
                 length = staged.length()
             }
+            if (length > remoteFree) throw remoteFull(file)
             val stagedFile: File? = temp
             val folderQuery = if (file.folderPath.isBlank()) "" else "&folder=${pathPart(file.folderPath)}"
             val connection = open("POST", "/up", "&name=${pathPart(file.name)}$folderQuery")
@@ -91,7 +111,8 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
                 connection.setFixedLengthStreamingMode(length)
                 val source = stagedFile?.inputStream() ?: resolver.openInputStream(file.uri)
                     ?: throw IOException("Cannot open ${file.name}.")
-                source.use { input -> connection.outputStream.use { input.copyTo(it, BUFFER_SIZE) } }
+                source.use { input -> connection.outputStream.use { copy(input, it) } }
+                if (connection.responseCode == 507) throw remoteFull(file)
                 checkStatus(connection)
             } finally {
                 connection.disconnect()
@@ -101,21 +122,43 @@ class RemoteClient(context: Context, private val store: TransferStore, private v
         }
     }
 
+    private fun remoteFull(file: OutgoingFile) =
+        StorageFullException("Not enough free space on the other phone for ${file.name}.")
+
+    private fun copy(input: InputStream, output: OutputStream) {
+        val buffer = ByteArray(BUFFER_SIZE)
+        while (true) {
+            checkOpen()
+            val read = input.read(buffer)
+            if (read < 0) return
+            output.write(buffer, 0, read)
+        }
+    }
+
+    private fun checkOpen() {
+        if (closed) throw IOException("Disconnected.")
+    }
+
     private fun checkStatus(connection: HttpURLConnection) {
         val code = connection.responseCode
+        checkOpen()
         if (code == 403) throw SessionEndedException()
         if (code !in 200..299) throw IOException("The other phone answered with error $code.")
     }
 
     private fun open(method: String, path: String, extraQuery: String): HttpURLConnection {
+        checkOpen()
         val host = if (remote.host.contains(':') && !remote.host.startsWith("[")) "[${remote.host}]" else remote.host
         val token = URLEncoder.encode(remote.token, "UTF-8")
-        return (URL("http://$host:${remote.port}$path?k=$token$extraQuery").openConnection() as HttpURLConnection).apply {
+        val url = URL("http://$host:${remote.port}$path?k=$token$extraQuery")
+        val wifi = NetworkUtils.wifiNetworkFor(appContext, remote.host)
+        return ((wifi?.openConnection(url) ?: url.openConnection()) as HttpURLConnection).apply {
             requestMethod = method
             instanceFollowRedirects = false
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             useCaches = false
+            active = this
         }
     }
 

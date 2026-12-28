@@ -31,11 +31,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -55,6 +58,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,6 +90,7 @@ fun AppScreen(vm: ShareViewModel) {
     val pendingPeerRequests by vm.pendingPeerRequests.collectAsStateWithLifecycle()
     val peerMessage by vm.peerMessage.collectAsStateWithLifecycle()
     var selectedTransferTab by rememberSaveable { mutableIntStateOf(0) }
+    var showManualConnect by rememberSaveable { mutableStateOf(false) }
     val remoteHost = remote?.host
     LaunchedEffect(remoteHost) {
         if (remoteHost != null) selectedTransferTab = 1
@@ -112,12 +118,7 @@ fun AppScreen(vm: ShareViewModel) {
     val docPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        uris.forEach { uri ->
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
-        vm.store.addOutgoing(uris)
+        vm.addOutgoing(uris, persistAccess = true)
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -151,7 +152,12 @@ fun AppScreen(vm: ShareViewModel) {
         ).startScan()
             .addOnSuccessListener { code -> code.rawValue?.let(vm::connectFromQr) }
             .addOnFailureListener {
-                Toast.makeText(context, "Could not open the QR scanner.", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    context,
+                    "The QR scanner isn't available. Enter the address and code instead.",
+                    Toast.LENGTH_LONG,
+                ).show()
+                showManualConnect = true
             }
         Unit
     }
@@ -188,6 +194,7 @@ fun AppScreen(vm: ShareViewModel) {
                             message = peerMessage,
                             onDisconnect = vm::disconnectRemote,
                             onScanQr = scanQr,
+                            onEnterCode = { showManualConnect = true },
                             onClearMessage = vm::clearPeerMessage,
                         )
                     }
@@ -294,6 +301,12 @@ fun AppScreen(vm: ShareViewModel) {
             request = request,
             onApprove = { vm.decidePeerRequest(request.id, true) },
             onDecline = { vm.decidePeerRequest(request.id, false) },
+        )
+    }
+    if (showManualConnect) {
+        ManualConnectDialog(
+            onConnect = vm::connectManually,
+            onDismiss = { showManualConnect = false },
         )
     }
     pendingConnection?.let { peer ->
@@ -416,6 +429,7 @@ private fun PeerSection(
     message: String?,
     onDisconnect: () -> Unit,
     onScanQr: () -> Unit,
+    onEnterCode: () -> Unit,
     onClearMessage: () -> Unit,
 ) = Column {
     val air = LocalAirColors.current
@@ -461,8 +475,9 @@ private fun PeerSection(
     } else {
         GroupHeader("Receive from another phone")
         GroupCard {
-            Column(Modifier.padding(GroupPadding)) {
+            Column(Modifier.padding(GroupPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TintedButton("Scan QR from other phone", onScanQr, Modifier.fillMaxWidth())
+                TintedButton("Enter address and code", onEnterCode, Modifier.fillMaxWidth())
             }
             MessageRow(message, onClearMessage)
         }
@@ -486,6 +501,67 @@ private fun MessageRow(message: String?, onClearMessage: () -> Unit) {
         )
         TextButton(onClick = onClearMessage, modifier = Modifier.heightIn(min = 44.dp)) { Text("Dismiss") }
     }
+}
+
+@Composable
+private fun ManualConnectDialog(
+    onConnect: (address: String, code: String) -> String?,
+    onDismiss: () -> Unit,
+) {
+    var address by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        title = { Text("Enter address and code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Both are shown on the other phone, on the same screen as its QR code.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it; error = null },
+                    label = { Text("Address") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it; error = null },
+                    label = { Text("Code") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        autoCorrectEnabled = false,
+                    ),
+                )
+                error?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAirColors.current.destructive,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    error = onConnect(address, code)
+                    if (error == null) onDismiss()
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("Continue", style = MaterialTheme.typography.labelLarge) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancel", style = MaterialTheme.typography.bodyLarge)
+            }
+        },
+    )
 }
 
 @Composable
